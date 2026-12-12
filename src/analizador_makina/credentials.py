@@ -20,6 +20,11 @@ from . import platform_utils
 PREFIX = "AnalizadorMakina/"
 
 
+def _target(name: str) -> str:
+    # ANALIZADOR_CRED_PREFIX solo lo usan las pruebas, para no tocar las credenciales reales
+    return os.environ.get("ANALIZADOR_CRED_PREFIX", PREFIX) + name
+
+
 class CredentialError(Exception):
     pass
 
@@ -72,7 +77,7 @@ if platform_utils.IS_WINDOWS:
         buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
         cred = _CREDENTIALW()
         cred.Type = CRED_TYPE_GENERIC
-        cred.TargetName = PREFIX + name
+        cred.TargetName = _target(name)
         cred.Comment = "Analizador Makina"
         cred.CredentialBlobSize = len(blob)
         cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))
@@ -84,7 +89,7 @@ if platform_utils.IS_WINDOWS:
 
     def _win_get(name: str) -> str | None:
         p = _PCRED()
-        if not _CredReadW(PREFIX + name, CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
+        if not _CredReadW(_target(name), CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
             err = ctypes.get_last_error()
             if err == ERROR_NOT_FOUND:
                 return None
@@ -97,7 +102,7 @@ if platform_utils.IS_WINDOWS:
             _CredFree(p)
 
     def _win_delete(name: str) -> None:
-        if not _CredDeleteW(PREFIX + name, CRED_TYPE_GENERIC, 0):
+        if not _CredDeleteW(_target(name), CRED_TYPE_GENERIC, 0):
             err = ctypes.get_last_error()
             if err != ERROR_NOT_FOUND:
                 raise CredentialError(f"No se pudo borrar del Administrador de credenciales (error {err})")

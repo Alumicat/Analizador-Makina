@@ -20,7 +20,14 @@ def isolated_data_dir(tmp_path, monkeypatch):
     d = tmp_path / "datos_app"
     d.mkdir()
     monkeypatch.setenv("ANALIZADOR_DATA_DIR", str(d))
-    return d
+    # credenciales con un nombre propio de cada prueba: nunca las reales de la app
+    monkeypatch.setenv("ANALIZADOR_CRED_PREFIX", f"AnalizadorMakinaPrueba-{os.urandom(6).hex()}/")
+    yield d
+    from analizador_makina import credentials
+    try:
+        credentials.delete_secret("discogs_token")
+    except Exception:
+        pass
 
 
 def click_track(bpm: float, seconds: float = 30.0, sr: int = 16000, seed: int = 0) -> np.ndarray:
