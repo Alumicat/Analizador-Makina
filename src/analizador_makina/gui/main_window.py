@@ -1,0 +1,759 @@
+"""Ventana principal de Analizador Makina."""
+from __future__ import annotations
+
+import csv
+import logging
+import os
+
+from PySide6.QtCore import QByteArray, QModelIndex, Qt, QTimer
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDockWidget, QFileDialog,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
+                               QMenu, QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableView,
+                               QVBoxLayout, QWidget)
+
+from .. import APP_NAME, __version__, config as config_mod, db, library, platform_utils
+from ..musical_key import ALL_CAMELOT, camelot_name
+from .detail_panel import DetailPanel
+from .dialogs import (CalibrationDialog, DiscogsTokenDialog, FirstRunDialog, SettingsDialog,
+                      copy_error_report)
+from .player import PlayerBar
+from .table_model import COL, COLUMNS, ID_ROLE, Filters, TrackFilterProxy, TrackTableModel
+from .workers import AnalysisWorker, IdentifyWorker, ScanWorker
+
+log = logging.getLogger("analizador.gui")
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, cfg: config_mod.Config):
+        super().__init__()
+        self.cfg = cfg
+        self.conn = db.connect(library.db_path())
+        self.setWindowTitle(f"{APP_NAME} {__version__}")
+        self.resize(1400, 850)
+        self.scan_worker: ScanWorker | None = None
+        self.analysis_worker: AnalysisWorker | None = None
+        self.identify_worker: IdentifyWorker | None = None
+        self._after_scan: tuple[str | None] | None = None
+        self._pending_refresh: set[int] = set()
+
+        # --- modelo y tabla
+        self.model = TrackTableModel(self.conn, self)
+        self.model.on_error = lambda m: QMessageBox.warning(self, APP_NAME, m)
+        self.model.on_changed = self._track_changed
+        self.proxy = TrackFilterProxy(self)
+        self.proxy.setSourceModel(self.model)
+        self.table = QTableView()
+        self.table.setModel(self.proxy)
+        self.table.setSortingEnabled(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(22)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        hh = self.table.horizontalHeader()
+        hh.setSectionsMovable(True)
+        hh.setContextMenuPolicy(Qt.CustomContextMenu)
+        hh.customContextMenuRequested.connect(self._header_menu)
+        for i, c in enumerate(COLUMNS):
+            self.table.setColumnWidth(i, int(self.cfg.column_widths.get(c.key, c.width)))
+            self.table.setColumnHidden(i, c.key in self.cfg.hidden_columns)
+        self.table.clicked.connect(self._cell_clicked)
+        self.table.doubleClicked.connect(self._cell_double_clicked)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._row_menu)
+        self.table.selectionModel().currentRowChanged.connect(self._row_changed)
+
+        # --- filtros
+        filters = self._build_filters()
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.setContentsMargins(4, 4, 4, 4)
+        cl.addWidget(filters)
+        cl.addWidget(self.table, 1)
+        self.lbl_rows = QLabel()
+        cl.addWidget(self.lbl_rows)
+        self.player = PlayerBar(self.cfg.listened_seconds, self.cfg.volume)
+        self.player.listened_reached.connect(self._auto_listened)
+        self.player.error.connect(lambda m: QMessageBox.warning(self, APP_NAME, m))
+        cl.addWidget(self.player)
+        self.setCentralWidget(central)
+
+        # --- paneles
+        self._build_folder_dock()
+        self.detail = DetailPanel(self.conn)
+        self.detail.changed.connect(self._track_changed)
+        self.detail.play_requested.connect(self.play)
+        self.detail.open_requested.connect(self.open_folder_of)
+        self.detail.reanalyze_requested.connect(lambda tid: self.reanalyze([tid]))
+        self.detail.reidentify_requested.connect(lambda tid: self.reidentify([tid]))
+        d = QDockWidget("Detalle", self)
+        d.setObjectName("detalle")
+        d.setWidget(self.detail)
+        d.setMinimumWidth(330)
+        self.addDockWidget(Qt.RightDockWidgetArea, d)
+
+        self._build_menu()
+        QShortcut(QKeySequence(Qt.Key_Space), self.table, activated=self.player.toggle)
+        self.statusBar().showMessage("Listo")
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setInterval(500)
+        self._refresh_timer.timeout.connect(self._flush_refresh)
+        self._refresh_timer.start()
+
+        if self.cfg.window_geometry:
+            self.restoreGeometry(QByteArray.fromBase64(self.cfg.window_geometry.encode()))
+        if self.cfg.window_state:
+            self.restoreState(QByteArray.fromBase64(self.cfg.window_state.encode()))
+        self.model.reload()
+        self._update_counts()
+        self._update_model_banner()
+        QTimer.singleShot(300, self._startup)
+
+    # ------------------------------------------------------------------ construcción
+    def _build_menu(self):
+        mb = self.menuBar()
+        m = mb.addMenu("&Archivo")
+        m.addAction("Añadir carpeta...", self.add_folder)
+        m.addAction("Exportar a CSV lo que se ve...", self.export_csv)
+        m.addSeparator()
+        m.addAction("Abrir carpeta de datos", lambda: platform_utils.open_folder(platform_utils.data_dir()))
+        m.addSeparator()
+        m.addAction("Salir", self.close)
+        h = mb.addMenu("&Herramientas")
+        h.addAction("Calibración...", self.open_calibration)
+        h.addAction("Ajustes...", self.open_settings)
+        h.addAction("Reintentar identificación de años pendientes", self.retry_identification)
+        h.addSeparator()
+        h.addAction("Copiar informe de errores", lambda: copy_error_report(self, self._report_extra()))
+        a = mb.addMenu("A&yuda")
+        a.addAction("¿Cómo consigo el token de Discogs?", lambda: DiscogsTokenDialog(self.cfg, self).exec())
+        a.addAction("Acerca de", self.about)
+
+    def _build_folder_dock(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        self.folder_list = QListWidget()
+        self.folder_list.setToolTip("Carpetas de música. Quitar una carpeta no borra sus datos ni toca sus archivos.")
+        self.folder_list.itemDoubleClicked.connect(lambda it: self._filter_folder(it.text()))
+        lay.addWidget(QLabel("<b>Carpetas</b>"))
+        lay.addWidget(self.folder_list, 1)
+        grid = QGridLayout()
+        b_add = QPushButton("Añadir carpeta")
+        b_add.clicked.connect(self.add_folder)
+        b_rm = QPushButton("Quitar carpeta")
+        b_rm.clicked.connect(self.remove_folder)
+        b_one = QPushButton("Analizar esta carpeta")
+        b_one.clicked.connect(self.analyze_selected_folder)
+        b_all = QPushButton("Analizar todo")
+        b_all.clicked.connect(lambda: self.start_scan_and_analysis(None))
+        b_show = QPushButton("Ver solo esta carpeta")
+        b_show.clicked.connect(lambda: self.folder_list.currentItem() and
+                               self._filter_folder(self.folder_list.currentItem().text()))
+        grid.addWidget(b_add, 0, 0)
+        grid.addWidget(b_rm, 0, 1)
+        grid.addWidget(b_one, 1, 0)
+        grid.addWidget(b_all, 1, 1)
+        grid.addWidget(b_show, 2, 0, 1, 2)
+        lay.addLayout(grid)
+        lay.addWidget(QLabel("<b>Progreso</b>"))
+        self.progress = QProgressBar()
+        self.progress.setFormat("%v / %m")
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        lay.addWidget(self.progress)
+        self.lbl_progress = QLabel("Sin tareas")
+        self.lbl_progress.setWordWrap(True)
+        lay.addWidget(self.lbl_progress)
+        row = QHBoxLayout()
+        self.btn_pause = QPushButton("⏸ Pausa")
+        self.btn_pause.clicked.connect(self.toggle_pause)
+        self.btn_cancel = QPushButton("⏹ Cancelar")
+        self.btn_cancel.clicked.connect(self.cancel_tasks)
+        self.btn_pause.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+        row.addWidget(self.btn_pause)
+        row.addWidget(self.btn_cancel)
+        lay.addLayout(row)
+        self.lbl_online = QLabel("")
+        self.lbl_online.setWordWrap(True)
+        self.lbl_online.setStyleSheet("color:#555")
+        lay.addWidget(self.lbl_online)
+        self.lbl_model = QLabel("")
+        self.lbl_model.setWordWrap(True)
+        lay.addWidget(self.lbl_model)
+        d = QDockWidget("Biblioteca", self)
+        d.setObjectName("biblioteca")
+        d.setWidget(w)
+        d.setMinimumWidth(260)
+        self.addDockWidget(Qt.LeftDockWidgetArea, d)
+        self._reload_folders()
+
+    def _build_filters(self) -> QWidget:
+        w = QWidget()
+        g = QGridLayout(w)
+        g.setContentsMargins(0, 0, 0, 0)
+        self.f_text = QLineEdit()
+        self.f_text.setPlaceholderText("Buscar en artista, título y comentario")
+        self.f_text.setClearButtonEnabled(True)
+        self.f_ymin, self.f_ymax = QSpinBox(), QSpinBox()
+        for s in (self.f_ymin, self.f_ymax):
+            s.setRange(1899, 2100)
+            s.setSpecialValueText("—")
+            s.setValue(1899)
+            s.setFixedWidth(70)
+        self.f_type = QComboBox()
+        self.f_type.addItems(["Tipo: todos", "Melodía", "Vocal", "Sin clasificar"])
+        self.f_listened = QComboBox()
+        self.f_listened.addItems(["Escuchada: todas", "Escuchadas", "No escuchadas"])
+        self.f_bmin, self.f_bmax = QSpinBox(), QSpinBox()
+        for s in (self.f_bmin, self.f_bmax):
+            s.setRange(0, 400)
+            s.setSpecialValueText("—")
+            s.setValue(0)
+            s.setFixedWidth(60)
+        self.f_key = QComboBox()
+        self.f_key.addItem("Tono: todos", None)
+        for k in ALL_CAMELOT:
+            self.f_key.addItem(f"{k}  {camelot_name(k)}", k)
+        self.f_ext = QComboBox()
+        self.f_ext.addItem("Formato: todos", None)
+        for e in ("mp3", "flac", "wav", "m4a", "ogg"):
+            self.f_ext.addItem(e.upper(), e)
+        self.f_ystat = QComboBox()
+        for label, val in (("Año: todos", None), ("Sin identificar", "unidentified"), ("Revisar", "review"),
+                           ("Pendiente", "pending"), ("Manual", "manual")):
+            self.f_ystat.addItem(label, val)
+        self.f_cmode = QComboBox()
+        for label, val in (("Comentario: da igual", "any"), ("Con comentario", "with"),
+                           ("Sin comentario", "without"), ("Comentario contiene...", "contains")):
+            self.f_cmode.addItem(label, val)
+        self.f_ctext = QLineEdit()
+        self.f_ctext.setPlaceholderText("texto del comentario")
+        self.f_ctext.setEnabled(False)
+        self.f_missing = QCheckBox("Mostrar no encontrados")
+        self.f_missing.setChecked(True)
+        self.f_ref = QCheckBox("Solo referencias")
+        self.lbl_folder_filter = QLabel("")
+        b_clear = QPushButton("Limpiar filtros")
+        b_clear.clicked.connect(self.clear_filters)
+        g.addWidget(self.f_text, 0, 0, 1, 3)
+        yr = QHBoxLayout()
+        yr.addWidget(QLabel("Año"))
+        yr.addWidget(self.f_ymin)
+        yr.addWidget(QLabel("a"))
+        yr.addWidget(self.f_ymax)
+        g.addLayout(yr, 0, 3)
+        g.addWidget(self.f_type, 0, 4)
+        g.addWidget(self.f_listened, 0, 5)
+        br = QHBoxLayout()
+        br.addWidget(QLabel("BPM"))
+        br.addWidget(self.f_bmin)
+        br.addWidget(QLabel("a"))
+        br.addWidget(self.f_bmax)
+        g.addLayout(br, 0, 6)
+        g.addWidget(self.f_key, 1, 0)
+        g.addWidget(self.f_ext, 1, 1)
+        g.addWidget(self.f_ystat, 1, 2)
+        g.addWidget(self.f_cmode, 1, 3)
+        g.addWidget(self.f_ctext, 1, 4)
+        g.addWidget(self.f_missing, 1, 5)
+        g.addWidget(self.f_ref, 1, 6)
+        g.addWidget(self.lbl_folder_filter, 0, 7)
+        g.addWidget(b_clear, 1, 7)
+        self._folder_filter: str | None = None
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(200)
+        self._filter_timer.timeout.connect(self.apply_filters)
+        for wdg in (self.f_text, self.f_ctext):
+            wdg.textChanged.connect(lambda _=None: self._filter_timer.start())
+        for wdg in (self.f_ymin, self.f_ymax, self.f_bmin, self.f_bmax):
+            wdg.valueChanged.connect(lambda _=None: self._filter_timer.start())
+        for wdg in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode):
+            wdg.currentIndexChanged.connect(lambda _=None: self._filter_timer.start())
+        self.f_cmode.currentIndexChanged.connect(lambda _=None: self.f_ctext.setEnabled(self.f_cmode.currentData() == "contains"))
+        self.f_missing.toggled.connect(lambda _=None: self._filter_timer.start())
+        self.f_ref.toggled.connect(lambda _=None: self._filter_timer.start())
+        return w
+
+    # ------------------------------------------------------------------ filtros
+    def apply_filters(self):
+        f = Filters(
+            text=self.f_text.text().strip(),
+            year_min=self.f_ymin.value() if self.f_ymin.value() > 1899 else None,
+            year_max=self.f_ymax.value() if self.f_ymax.value() > 1899 else None,
+            vtype={1: "melodia", 2: "vocal", 3: "none"}.get(self.f_type.currentIndex()),
+            listened={1: True, 2: False}.get(self.f_listened.currentIndex()),
+            bpm_min=self.f_bmin.value() or None,
+            bpm_max=self.f_bmax.value() or None,
+            musical_key=self.f_key.currentData(),
+            ext=self.f_ext.currentData(),
+            year_status=self.f_ystat.currentData(),
+            comment_mode=self.f_cmode.currentData(),
+            comment_text=self.f_ctext.text().strip(),
+            show_missing=self.f_missing.isChecked(),
+            folder=self._folder_filter,
+            only_reference=self.f_ref.isChecked(),
+        )
+        self.proxy.set_filters(f)
+        self._update_counts()
+
+    def clear_filters(self):
+        widgets = (self.f_text, self.f_ctext, self.f_ymin, self.f_ymax, self.f_bmin, self.f_bmax,
+                   self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode,
+                   self.f_missing, self.f_ref)
+        for w in widgets:
+            w.blockSignals(True)
+        self.f_text.clear()
+        self.f_ctext.clear()
+        self.f_ymin.setValue(1899)
+        self.f_ymax.setValue(1899)
+        self.f_bmin.setValue(0)
+        self.f_bmax.setValue(0)
+        for c in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode):
+            c.setCurrentIndex(0)
+        self.f_missing.setChecked(True)
+        self.f_ref.setChecked(False)
+        for w in widgets:
+            w.blockSignals(False)
+        self.f_ctext.setEnabled(False)
+        self._folder_filter = None
+        self.lbl_folder_filter.setText("")
+        self.apply_filters()
+
+    def _filter_folder(self, folder: str):
+        self._folder_filter = folder
+        self.lbl_folder_filter.setText(f"📁 {os.path.basename(folder) or folder}")
+        self.lbl_folder_filter.setToolTip(folder)
+        self.apply_filters()
+
+    def _update_counts(self):
+        total = self.model.rowCount()
+        shown = self.proxy.rowCount()
+        self.lbl_rows.setText(f"{shown} de {total} temas")
+
+    # ------------------------------------------------------------------ tabla
+    def _source_row(self, proxy_index: QModelIndex) -> int:
+        return self.proxy.mapToSource(proxy_index).row()
+
+    def _track_at(self, proxy_index: QModelIndex) -> dict:
+        return self.model.track_at(self._source_row(proxy_index))
+
+    def selected_ids(self) -> list[int]:
+        rows = self.table.selectionModel().selectedRows()
+        return [self.proxy.data(r, ID_ROLE) for r in rows]
+
+    def _cell_clicked(self, index: QModelIndex):
+        key = COLUMNS[index.column()].key
+        t = self._track_at(index)
+        if key == "play":
+            self.play(t["id"])
+        elif key == "open":
+            self.open_folder_of(t["id"])
+        elif key == "listened":
+            # un clic en la casilla: si hay varias filas seleccionadas, se aplica a todas
+            ids = self.selected_ids()
+            if t["id"] not in ids or len(ids) < 2:
+                ids = [t["id"]]
+            new_val = not bool(t["listened"])
+            db.set_listened(self.conn, ids, new_val)
+            for tid in ids:
+                self.model.refresh_track(tid)
+                self._listened_changed_by_user(tid, new_val)
+        elif key == "vtype":
+            cur = t["vtype"]
+            new = "vocal" if cur == "melodia" else "melodia"
+            db.set_field(self.conn, t["id"], "vtype", new, "manual")
+            self._track_changed(t["id"])
+
+    def _cell_double_clicked(self, index: QModelIndex):
+        if not COLUMNS[index.column()].editable:
+            self.play(self._track_at(index)["id"])
+
+    def _row_changed(self, current: QModelIndex, _prev):
+        if current.isValid():
+            self.detail.show_track(self._track_at(current)["id"])
+
+    def _header_menu(self, pos):
+        menu = QMenu(self)
+        for i, c in enumerate(COLUMNS):
+            a = QAction(c.header if c.key not in ("play", "open") else f"{c.header} ({c.tooltip})", menu)
+            a.setCheckable(True)
+            a.setChecked(not self.table.isColumnHidden(i))
+            a.toggled.connect(lambda checked, i=i: self.table.setColumnHidden(i, not checked))
+            menu.addAction(a)
+        menu.exec(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def _row_menu(self, pos):
+        idx = self.table.indexAt(pos)
+        if not idx.isValid():
+            return
+        ids = self.selected_ids() or [self._track_at(idx)["id"]]
+        t = self._track_at(idx)
+        m = QMenu(self)
+        m.addAction("▶ Reproducir", lambda: self.play(t["id"]))
+        m.addAction("📁 Abrir carpeta", lambda: self.open_folder_of(t["id"]))
+        m.addSeparator()
+        m.addAction(f"Marcar como escuchada ({len(ids)})", lambda: self._set_listened(ids, True))
+        m.addAction(f"Marcar como no escuchada ({len(ids)})", lambda: self._set_listened(ids, False))
+        tm = m.addMenu("Tipo")
+        tm.addAction("Melodía", lambda: self._set_type(ids, "melodia"))
+        tm.addAction("Vocal", lambda: self._set_type(ids, "vocal"))
+        m.addSeparator()
+        m.addAction("Reanalizar", lambda: self.reanalyze(ids))
+        m.addAction("Reintentar año online", lambda: self.reidentify(ids))
+        m.addSeparator()
+        m.addAction("Copiar ruta", lambda: QGuiApplication.clipboard().setText(t["path"]))
+        m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def _set_listened(self, ids, val):
+        db.set_listened(self.conn, ids, val)
+        for tid in ids:
+            self.model.refresh_track(tid)
+            self._listened_changed_by_user(tid, val)
+
+    def _listened_changed_by_user(self, tid, val):
+        if val:
+            self.player.user_marked(tid)
+        else:
+            self.player.user_unmarked(tid)
+
+    def _set_type(self, ids, vt):
+        for tid in ids:
+            db.set_field(self.conn, tid, "vtype", vt, "manual")
+            self.model.refresh_track(tid)
+
+    def _track_changed(self, tid):
+        self.model.refresh_track(tid)
+        if self.detail.track_id == tid:
+            self.detail.show_track(tid)
+
+    def _queue_refresh(self, tid):
+        self._pending_refresh.add(tid)
+
+    def _flush_refresh(self):
+        if not self._pending_refresh:
+            return
+        ids, self._pending_refresh = self._pending_refresh, set()
+        for tid in ids:
+            self.model.refresh_track(tid)
+        if self.detail.track_id in ids:
+            self.detail.show_track(self.detail.track_id)
+        self._update_counts()
+
+    # ------------------------------------------------------------------ acciones por tema
+    def play(self, tid: int):
+        t = db.get_track(self.conn, tid)
+        if t is None:
+            return
+        name = f"{t['artist'] or ''} — {t['title'] or t['filename']}".strip(" —")
+        self.player.play_track(tid, t["path"], name)
+
+    def _auto_listened(self, tid: int):
+        db.set_listened(self.conn, [tid], True)
+        self.model.refresh_track(tid)
+
+    def open_folder_of(self, tid: int):
+        t = db.get_track(self.conn, tid)
+        if t is None:
+            return
+        if not platform_utils.open_in_explorer(t["path"]):
+            QMessageBox.warning(self, APP_NAME, f"El archivo ya no está en su ruta:\n{t['path']}\n\n"
+                                "Sus datos se conservan. Si lo has movido, añade la carpeta nueva y analízala: "
+                                "se recupera solo por su huella.")
+
+    def reanalyze(self, ids):
+        library.enqueue_reanalysis(self.conn, ids)
+        self.start_analysis(None)
+
+    def reidentify(self, ids):
+        db.enqueue(self.conn, ids, "identify", force=True, priority=5)
+        self.start_identification()
+
+    def retry_identification(self):
+        self.conn.execute("UPDATE queue SET state='pending', next_try=0, attempts=0 "
+                          "WHERE task='identify' AND state IN ('pending','error')")
+        self.conn.commit()
+        self.start_identification()
+
+    # ------------------------------------------------------------------ carpetas
+    def _reload_folders(self):
+        self.folder_list.clear()
+        for f in db.list_folders(self.conn):
+            self.folder_list.addItem(f)
+
+    def add_folder(self):
+        path = QFileDialog.getExistingDirectory(self, "Elegir carpeta de música")
+        if not path:
+            return
+        db.add_folder(self.conn, path)
+        self._reload_folders()
+        items = self.folder_list.findItems(os.path.normpath(path), Qt.MatchExactly)
+        if items:
+            self.folder_list.setCurrentItem(items[0])
+        if QMessageBox.question(self, APP_NAME, "Carpeta añadida. ¿Analizarla ahora?") == QMessageBox.Yes:
+            self.start_scan_and_analysis(os.path.normpath(path))
+
+    def remove_folder(self):
+        it = self.folder_list.currentItem()
+        if not it:
+            return
+        if QMessageBox.question(self, APP_NAME, f"¿Quitar de la lista la carpeta?\n{it.text()}\n\n"
+                                "No se borran sus datos (escuchadas, comentarios, años) ni se toca ningún archivo.") \
+                != QMessageBox.Yes:
+            return
+        db.remove_folder(self.conn, it.text())
+        self._reload_folders()
+
+    def analyze_selected_folder(self):
+        it = self.folder_list.currentItem()
+        if not it:
+            QMessageBox.information(self, APP_NAME, "Selecciona primero una carpeta de la lista.")
+            return
+        self.start_scan_and_analysis(it.text())
+
+    # ------------------------------------------------------------------ tareas
+    def _busy(self) -> bool:
+        return any(w is not None and w.isRunning() for w in (self.scan_worker, self.analysis_worker))
+
+    def start_scan_and_analysis(self, folder: str | None):
+        if self._busy():
+            QMessageBox.information(self, APP_NAME, "Ya hay un análisis en marcha. Espera a que termine o cancélalo.")
+            return
+        folders = [folder] if folder else db.list_folders(self.conn)
+        if not folders:
+            QMessageBox.information(self, APP_NAME, "Añade primero una carpeta de música.")
+            return
+        missing = [f for f in folders if not os.path.isdir(f)]
+        if missing:
+            QMessageBox.warning(self, APP_NAME, "Estas carpetas no existen ahora mismo (¿disco desconectado?):\n"
+                                + "\n".join(missing))
+            folders = [f for f in folders if f not in missing]
+            if not folders:
+                return
+        self._after_scan = (folder,)
+        self.scan_worker = ScanWorker(folders, self)
+        self.scan_worker.progress.connect(lambda i, p: self.lbl_progress.setText(f"Buscando archivos: {i}\n{os.path.basename(p)}"))
+        self.scan_worker.finished_scan.connect(self._scan_done)
+        self.progress.setRange(0, 0)
+        self.btn_cancel.setEnabled(True)
+        self.btn_pause.setEnabled(False)
+        self.scan_worker.start()
+
+    def _scan_done(self, stats):
+        self.model.reload()
+        self.apply_filters()
+        msg = f"Escaneo: {stats['new']} nuevos, {stats['moved']} recuperados, {stats['not_found']} no encontrados"
+        if stats["error"]:
+            msg += f", {stats['error']} con error"
+        self.statusBar().showMessage(msg, 15000)
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        folder = self._after_scan[0] if self._after_scan else None
+        self._after_scan = None
+        if self.scan_worker and self.scan_worker._stop.is_set():
+            self._tasks_idle("Cancelado")
+            return
+        self.start_analysis(folder)
+
+    def start_analysis(self, folder: str | None):
+        if self.analysis_worker is not None and self.analysis_worker.isRunning():
+            return
+        if db.count_pending(self.conn, "analyze", folder) == 0:
+            self._tasks_idle("Nada pendiente de analizar")
+            self.start_identification(folder)
+            return
+        self.analysis_worker = AnalysisWorker(self.cfg, folder, self)
+        self.analysis_worker.progress.connect(self._analysis_progress)
+        self.analysis_worker.track_done.connect(self._queue_refresh)
+        self.analysis_worker.finished_analysis.connect(self._analysis_done)
+        self.btn_pause.setEnabled(True)
+        self.btn_pause.setText("⏸ Pausa")
+        self.btn_cancel.setEnabled(True)
+        self.lbl_progress.setText("Preparando análisis...")
+        self.progress.setRange(0, max(db.count_pending(self.conn, "analyze", folder), 1))
+        self.progress.setValue(0)
+        self.progress.setTextVisible(True)
+        self.analysis_worker.start()
+        self.start_identification(folder)
+
+    def _analysis_progress(self, done, total, path):
+        self.progress.setRange(0, max(total, 1))
+        self.progress.setValue(done)
+        self.lbl_progress.setText(f"Analizando {done} de {total}\n{os.path.basename(path)}")
+
+    def _analysis_done(self, reason):
+        errors = self.analysis_worker.runner.errors if self.analysis_worker else 0
+        self._flush_refresh()
+        text = {"terminado": "Análisis terminado", "cancelado": "Análisis cancelado (lo pendiente se retoma después)",
+                "nada": "Nada pendiente de analizar"}.get(reason, reason)
+        if errors:
+            text += f" — {errors} archivos con error (ver columna Estado)"
+        self._tasks_idle(text)
+
+    def _tasks_idle(self, text):
+        self.progress.setTextVisible(False)
+        self.btn_pause.setEnabled(False)
+        self.btn_cancel.setEnabled(bool(self.identify_worker and self.identify_worker.isRunning()))
+        self.lbl_progress.setText(text)
+        self.statusBar().showMessage(text, 15000)
+
+    def start_identification(self, folder: str | None = None):
+        if not self.cfg.online_enabled:
+            self.lbl_online.setText("Búsqueda online desactivada en Ajustes")
+            return
+        if self.identify_worker is not None and self.identify_worker.isRunning():
+            return
+        self.identify_worker = IdentifyWorker(
+            self.cfg, analysis_running=lambda: bool(self.analysis_worker and self.analysis_worker.isRunning()),
+            folder=None, parent=self)
+        self.identify_worker.track_done.connect(self._queue_refresh)
+        self.identify_worker.status.connect(self.lbl_online.setText)
+        self.identify_worker.finished_identify.connect(self._identify_done)
+        self.btn_cancel.setEnabled(True)
+        self.identify_worker.start()
+
+    def _identify_done(self, result):
+        self._flush_refresh()
+        n = db.count_pending(self.conn, "identify")
+        if result.startswith("error"):
+            self.lbl_online.setText("Error en la identificación online (ver informe de errores)")
+        elif n:
+            self.lbl_online.setText(f"Año online: {n} temas pendientes (se reintentarán más tarde)")
+        else:
+            self.lbl_online.setText("")
+        if not self._busy():
+            self.btn_cancel.setEnabled(False)
+
+    def toggle_pause(self):
+        w = self.analysis_worker
+        if not w or not w.isRunning():
+            return
+        if w.paused:
+            w.resume()
+            if self.identify_worker:
+                self.identify_worker.resume()
+            self.btn_pause.setText("⏸ Pausa")
+            self.statusBar().showMessage("Análisis reanudado", 5000)
+        else:
+            w.pause()
+            if self.identify_worker:
+                self.identify_worker.pause()
+            self.btn_pause.setText("▶ Reanudar")
+            self.lbl_progress.setText(self.lbl_progress.text().split("\n")[0] + "\n(en pausa)")
+
+    def cancel_tasks(self):
+        if self.scan_worker and self.scan_worker.isRunning():
+            self.scan_worker.stop()
+        if self.analysis_worker and self.analysis_worker.isRunning():
+            self.analysis_worker.cancel()
+            self.lbl_progress.setText("Cancelando (terminando los temas en curso)...")
+        if self.identify_worker and self.identify_worker.isRunning():
+            self.identify_worker.stop()
+
+    def _startup(self):
+        if not self.cfg.first_run_done:
+            FirstRunDialog(self.cfg, self).exec()
+            self.cfg.first_run_done = True
+            config_mod.save(self.cfg)
+        pend_a = db.count_pending(self.conn, "analyze")
+        if pend_a:
+            self.statusBar().showMessage(f"Retomando lo pendiente: {pend_a} temas por analizar", 10000)
+            self.start_analysis(None)
+        elif db.count_pending(self.conn, "identify"):
+            self.start_identification()
+
+    # ------------------------------------------------------------------ otros
+    def _update_model_banner(self):
+        clf = library.load_classifier()
+        if clf is None:
+            self.lbl_model.setText("<span style='color:#b26a00'>⚠ El detector de melodía/vocal aún no está "
+                                   "entrenado: el Tipo queda sin clasificar. Usa Herramientas → Calibración.</span>")
+        else:
+            self.lbl_model.setText(f"<span style='color:#555'>Detector de voz: {clf.description}</span>")
+
+    def open_calibration(self):
+        dlg = CalibrationDialog(self.conn, self.cfg, self)
+        dlg.analyze_requested.connect(lambda: self.start_analysis(None))
+        dlg.data_changed.connect(self._track_changed)
+        dlg.settings_changed.connect(self._settings_changed)
+        if self.analysis_worker:
+            self.analysis_worker.track_done.connect(lambda _tid: dlg.reload() if dlg.isVisible() else None)
+        dlg.exec()
+
+    def open_settings(self):
+        dlg = SettingsDialog(self.cfg, self)
+        dlg.recompute_needed.connect(self._settings_changed)
+        if dlg.exec():
+            self.player.set_listened_seconds(self.cfg.listened_seconds)
+
+    def _settings_changed(self):
+        library.recompute_from_analysis(self.conn, self.cfg, library.load_classifier())
+        self.model.reload()
+        self.apply_filters()
+        self._update_model_banner()
+
+    def export_csv(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Exportar a CSV", "analizador_makina.csv", "CSV (*.csv)")
+        if not path:
+            return
+        cols = [i for i, c in enumerate(COLUMNS)
+                if c.key not in ("play", "open") and not self.table.isColumnHidden(i)]
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as fh:
+                w = csv.writer(fh, delimiter=";")
+                w.writerow([COLUMNS[i].header for i in cols] + ["Ruta"])
+                for r in range(self.proxy.rowCount()):
+                    row = []
+                    for i in cols:
+                        idx = self.proxy.index(r, i)
+                        if COLUMNS[i].key == "listened":
+                            t = self._track_at(idx)
+                            row.append("sí" if t["listened"] else "no")
+                        elif COLUMNS[i].key == "bpm":
+                            t = self._track_at(idx)
+                            row.append("" if t["bpm"] is None else f"{t['bpm']:.1f}".replace(".", ","))
+                        else:
+                            row.append(self.proxy.data(idx, Qt.DisplayRole) or "")
+                    row.append(self._track_at(self.proxy.index(r, 0))["path"])
+                    w.writerow(row)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"No se pudo guardar el CSV:\n{e}")
+            return
+        self.statusBar().showMessage(f"Exportados {self.proxy.rowCount()} temas a {path}", 10000)
+
+    def about(self):
+        QMessageBox.about(self, APP_NAME, f"<b>{APP_NAME} {__version__}</b><br>Analiza tu biblioteca sin tocar "
+                          "nunca los archivos.<br><br>Detección de voz: YAMNet (Google, Apache 2.0).<br>"
+                          "Huella acústica: Chromaprint/AcoustID. Datos: MusicBrainz y Discogs.<br>"
+                          f"Datos del usuario en: {platform_utils.data_dir()}")
+
+    def _report_extra(self) -> dict:
+        n = self.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+        clf = library.load_classifier()
+        return {"Temas en biblioteca": n,
+                "Pendientes de análisis": db.count_pending(self.conn, "analyze"),
+                "Pendientes de año": db.count_pending(self.conn, "identify"),
+                "Detector de voz": clf.description if clf else "sin entrenar",
+                "Token Discogs": "sí" if self.cfg.discogs_token else "no"}
+
+    def closeEvent(self, ev):
+        running = self._busy() or (self.identify_worker and self.identify_worker.isRunning())
+        if running:
+            self.cancel_tasks()
+            for w in (self.scan_worker, self.analysis_worker, self.identify_worker):
+                if w is not None:
+                    w.wait(15000)
+        self.player.stop()
+        self.cfg.volume = self.player.volume()
+        self.cfg.hidden_columns = [c.key for i, c in enumerate(COLUMNS) if self.table.isColumnHidden(i)]
+        self.cfg.column_widths = {c.key: self.table.columnWidth(i) for i, c in enumerate(COLUMNS)
+                                  if not self.table.isColumnHidden(i)}
+        self.cfg.window_geometry = bytes(self.saveGeometry().toBase64()).decode()
+        self.cfg.window_state = bytes(self.saveState().toBase64()).decode()
+        config_mod.save(self.cfg)
+        super().closeEvent(ev)

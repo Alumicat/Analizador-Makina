@@ -1,0 +1,119 @@
+"""Punto de entrada: interfaz gráfica o autocomprobación (--selftest)."""
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+import tempfile
+import traceback
+
+
+def selftest() -> dict:
+    """Comprueba sin ventana: modelo, ffmpeg, fpcalc, base de datos, Qt y un análisis real."""
+    from . import __version__, analysis, chromaprint, db, platform_utils
+
+    res: dict = {"version": __version__, "frozen": bool(getattr(sys, "frozen", False)), "checks": {}}
+    checks = res["checks"]
+
+    def check(name, fn):
+        try:
+            checks[name] = {"ok": True, "detail": fn()}
+        except Exception as e:  # noqa: BLE001
+            checks[name] = {"ok": False, "detail": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()}
+
+    check("modelo_yamnet", analysis.silence_selftest)
+    ff = platform_utils.bin_path("ffmpeg")
+    check("ffmpeg", lambda: subprocess.run([ff, "-version"], capture_output=True, text=True, check=True,
+                                           **platform_utils.subprocess_kwargs()).stdout.splitlines()[0])
+    fp = platform_utils.bin_path("fpcalc")
+    check("fpcalc", lambda: subprocess.run([fp, "-version"], capture_output=True, text=True, check=True,
+                                           **platform_utils.subprocess_kwargs()).stdout.strip())
+
+    tmp = tempfile.mkdtemp(prefix="analizador_selftest_")
+
+    def _db():
+        conn = db.connect(os.path.join(tmp, "prueba.sqlite"))
+        n = conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
+        conn.close()
+        return f"SQLite OK ({n} temas)"
+
+    check("base_de_datos", _db)
+
+    def _analysis():
+        wav = os.path.join(tmp, "prueba.wav")
+        subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=20",
+                        "-f", "lavfi", "-i", "anoisesrc=d=20:a=0.05", "-filter_complex", "amix=inputs=2", wav],
+                       check=True, **platform_utils.subprocess_kwargs())
+        r = analysis.analyze_file(0, wav, 20.0, [0.5], 10.0)
+        if r.get("error"):
+            raise RuntimeError(r["error"])
+        if r.get("fp_error"):
+            raise RuntimeError("fpcalc: " + r["fp_error"])
+        _ = chromaprint.decompress(r["fingerprint"])
+        return f"análisis OK en {r['seconds']:.1f} s"
+
+    check("analisis_completo", _analysis)
+
+    def _qt():
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtMultimedia import QMediaFormat
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance() or QApplication([])
+        fmt = QMediaFormat()
+        decs = [QMediaFormat.fileFormatName(f) for f in fmt.supportedFileFormats(QMediaFormat.Decode)]
+        return {"qt": "OK", "formatos_reproductor": decs, "app": bool(app)}
+
+    check("qt_y_reproductor", _qt)
+    res["ok"] = all(c["ok"] for c in checks.values())
+    return res
+
+
+def main(argv=None):
+    multiprocessing.freeze_support()
+    p = argparse.ArgumentParser(prog="AnalizadorMakina")
+    p.add_argument("--selftest", action="store_true", help="autocomprobación sin ventana")
+    p.add_argument("--selftest-out", default=None, help="archivo JSON con el resultado")
+    args, _ = p.parse_known_args(argv)
+
+    from . import errorlog
+
+    log = errorlog.setup()
+    if args.selftest:
+        res = selftest()
+        text = json.dumps(res, indent=2, ensure_ascii=False)
+        if args.selftest_out:
+            with open(args.selftest_out, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        if sys.stdout is not None:
+            try:
+                print(text)
+            except Exception:  # noqa: BLE001
+                pass
+        sys.exit(0 if res["ok"] else 1)
+
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from . import APP_NAME, config
+    from .gui.main_window import MainWindow
+
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName("AnalizadorMakina")
+    try:
+        cfg = config.load()
+        win = MainWindow(cfg)
+        win.show()
+    except Exception:  # noqa: BLE001
+        log.exception("Error al arrancar")
+        QMessageBox.critical(None, APP_NAME, "La aplicación no pudo arrancar. Usa 'Copiar informe de errores' "
+                             "o envía el archivo analizador.log de la carpeta de datos.\n\n" + traceback.format_exc())
+        sys.exit(1)
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

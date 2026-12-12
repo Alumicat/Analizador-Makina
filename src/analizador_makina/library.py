@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from typing import Callable
 
 from . import analysis, config as config_mod, db, platform_utils, vocal
@@ -147,14 +148,21 @@ class AnalysisRunner:
         in_flight: dict = {}
         # 'spawn' como en Windows, también en Linux: mismo comportamiento en las pruebas
         ctx = multiprocessing.get_context("spawn")
-        with ProcessPoolExecutor(max_workers=self.workers, initializer=analysis.worker_init,
-                                 mp_context=ctx) as ex:
-            queued: list[int] = []
-            submitted: set[int] = set()
+
+        def new_pool():
+            return ProcessPoolExecutor(max_workers=self.workers, initializer=analysis.worker_init,
+                                       mp_context=ctx)
+
+        ex = new_pool()
+        restarts = 0
+        queued: list[int] = []
+        submitted: set[int] = set()
+        try:
             while True:
                 if self._cancel.is_set():
                     reason = "cancelado"
                     break
+                broken = False
                 # llenar la tubería si no está en pausa
                 if not self._pause.is_set():
                     if not queued:
@@ -167,33 +175,75 @@ class AnalysisRunner:
                             db.task_done(conn, tid, "analyze")
                             continue
                         submitted.add(tid)
-                        fut = ex.submit(analysis.analyze_file, tid, row["path"], row["duration"],
-                                        list(self.cfg.fragment_positions), float(self.cfg.fragment_seconds))
+                        try:
+                            fut = ex.submit(analysis.analyze_file, tid, row["path"], row["duration"],
+                                            list(self.cfg.fragment_positions), float(self.cfg.fragment_seconds))
+                        except BrokenProcessPool:
+                            queued.insert(0, tid)
+                            submitted.discard(tid)
+                            broken = True
+                            break
                         in_flight[fut] = (tid, row["path"])
-                if not in_flight:
+                if not in_flight and not broken:
                     if self._pause.is_set():
                         time.sleep(0.2)
                         continue
                     break
-                finished, _ = wait(list(in_flight), timeout=0.3, return_when=FIRST_COMPLETED)
+                if in_flight:
+                    finished, _ = wait(list(in_flight), timeout=0.3, return_when=FIRST_COMPLETED)
+                else:
+                    finished = []
                 for fut in finished:
                     tid, path = in_flight.pop(fut)
                     try:
                         res = fut.result()
-                    except Exception as e:  # noqa: BLE001 (p. ej. proceso muerto)
+                    except BrokenProcessPool:
+                        # Un proceso murió: no es culpa segura de este tema. Se reintenta
+                        # (y solo tras varios intentos se marca con error).
+                        broken = True
+                        submitted.discard(tid)
+                        db.task_failed(conn, tid, "analyze", "El proceso de análisis se cerró", retry_in=0,
+                                       max_attempts=3)
+                        self._maybe_mark_error(conn, tid, path)
+                        continue
+                    except Exception as e:  # noqa: BLE001
                         res = {"track_id": tid, "error": f"{type(e).__name__}: {e}"}
                     self._store(conn, tid, path, res, clf)
                     self.done += 1
                     if self.on_progress:
                         self.on_progress(self.done, self.total, path)
+                if broken:
+                    restarts += 1
+                    log.warning("Pool de análisis roto; reiniciando (%d)", restarts)
+                    for fut, (tid, path) in list(in_flight.items()):
+                        submitted.discard(tid)
+                        db.task_failed(conn, tid, "analyze", "El proceso de análisis se cerró", retry_in=0,
+                                       max_attempts=3)
+                        self._maybe_mark_error(conn, tid, path)
+                    in_flight.clear()
+                    queued.clear()
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    if restarts > 5:
+                        reason = "error: los procesos de análisis se cierran una y otra vez"
+                        break
+                    ex = new_pool()
+        finally:
             if self._cancel.is_set():
                 for fut in in_flight:
                     fut.cancel()
-                ex.shutdown(wait=True, cancel_futures=True)
+            ex.shutdown(wait=True, cancel_futures=True)
         conn.close()
         if self.on_finished:
             self.on_finished(reason)
         return reason
+
+    def _maybe_mark_error(self, conn, tid: int, path: str) -> None:
+        row = conn.execute("SELECT state, last_error FROM queue WHERE track_id=? AND task='analyze'",
+                           (tid,)).fetchone()
+        if row and row["state"] == "error":
+            self.errors += 1
+            log.warning("Tema descartado tras varios cierres del análisis: %s", path)
+            db.mark_status(conn, tid, "error", row["last_error"])
 
     def _store(self, conn, tid: int, path: str, res: dict, clf) -> None:
         if res.get("error"):

@@ -5,6 +5,7 @@ proceso carga YAMNet una sola vez. Solo se decodifican fragmentos del tema.
 """
 from __future__ import annotations
 
+import os
 import time
 import traceback
 
@@ -42,6 +43,9 @@ def analyze_file(track_id: int, path: str, duration: float | None, positions: li
     """Devuelve un dict con los resultados o con 'error'. Nunca lanza."""
     t0 = time.time()
     out: dict = {"track_id": track_id}
+    _crash = os.environ.get("ANALIZADOR_TEST_CRASH_ON")  # solo para las pruebas automáticas
+    if _crash and _crash in path:
+        os._exit(3)
     try:
         if not duration:
             duration = audio_io.probe_duration(path) or 0.0
