@@ -9,12 +9,6 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from analizador_makina import config, db, library, scanner  # noqa: E402
 
 
-@pytest.fixture(scope="module")
-def qapp():
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    yield app
-
-
 def test_main_window_flow(qapp, music_folder, tmp_path, monkeypatch):
     from PySide6.QtCore import Qt
 

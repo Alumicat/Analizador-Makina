@@ -20,6 +20,7 @@ from .. import db
 from ..config import Config
 from ..filename_parser import same_artist, same_title
 from . import acoustid, discogs, musicbrainz
+from .. import review
 from .http import Client, OfflineError, ServiceError
 
 log = logging.getLogger("analizador.identify")
@@ -170,8 +171,8 @@ class Identifier:
             return "online"
         if candidates:
             db.set_year_status(self.conn, track_id, "review", commit=False)
-            db.save_ident(self.conn, track_id, min(c["year"] for c in candidates), "candidates", "medium",
-                          commit=False)
+            best = review.rank(candidates)[0][1]
+            db.save_ident(self.conn, track_id, best["year"], "candidates", "medium", commit=False)
             self.conn.commit()
             self.stats["review"] += 1
             return "review"
@@ -203,6 +204,7 @@ class Identifier:
             tr_artist = ", ".join(a.get("name", "") for a in tr.get("artists") or []) or rel_artist
             if artist and not same_artist(tr_artist, artist):
                 continue
+            c["score"] = 1.0          # pista comprobada en el tracklist (ver review.confidence)
             if self._duration_ok(discogs.parse_duration(tr.get("duration")), duration):
                 c["_high"] = True
         for c in cands:

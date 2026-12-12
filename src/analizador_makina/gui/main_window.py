@@ -12,12 +12,13 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDockWid
                                QMenu, QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableView,
                                QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, config as config_mod, db, library, platform_utils
+from .. import APP_NAME, __version__, config as config_mod, db, library, platform_utils, review
 from ..musical_key import ALL_CAMELOT, camelot_name
 from .detail_panel import DetailPanel
 from .dialogs import (CalibrationDialog, DiscogsTokenDialog, FirstRunDialog, SettingsDialog,
                       copy_error_report)
 from .player import PlayerBar
+from .review_dialog import ReviewDialog
 from .table_model import COL, COLUMNS, ID_ROLE, Filters, TrackFilterProxy, TrackTableModel
 from .workers import AnalysisWorker, IdentifyWorker, ScanWorker
 
@@ -110,6 +111,7 @@ class MainWindow(QMainWindow):
         self.model.reload()
         self._update_counts()
         self._update_model_banner()
+        self._update_review_action()
         QTimer.singleShot(300, self._startup)
 
     # ------------------------------------------------------------------ construcción
@@ -123,6 +125,8 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Salir", self.close)
         h = mb.addMenu("&Herramientas")
+        self.act_review = h.addAction("Revisar años...", self.open_review)
+        h.addSeparator()
         h.addAction("Calibración...", self.open_calibration)
         h.addAction("Ajustes...", self.open_settings)
         h.addAction("Reintentar identificación de años pendientes", self.retry_identification)
@@ -406,9 +410,51 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Reanalizar", lambda: self.reanalyze(ids))
         m.addAction("Reintentar año online", lambda: self.reidentify(ids))
+        n_rev = sum(1 for tid in ids if (db.get_track(self.conn, tid) or {"year_status": None})["year_status"] == "review")
+        a = m.addAction(f"✔ Aceptar la mejor candidata de año ({n_rev})", lambda: self.accept_best(ids))
+        a.setEnabled(n_rev > 0)
         m.addSeparator()
         m.addAction("Copiar ruta", lambda: QGuiApplication.clipboard().setText(t["path"]))
         m.exec(self.table.viewport().mapToGlobal(pos))
+
+    def accept_best(self, ids):
+        rev = [tid for tid in ids if (db.get_track(self.conn, tid) or {"year_status": None})["year_status"] == "review"]
+        if len(rev) > 1 and QMessageBox.question(
+                self, APP_NAME, f"¿Aceptar la mejor candidata de año en {len(rev)} temas?\n"
+                "Quedarán como año manual.") != QMessageBox.Yes:
+            return
+        done, skipped = review.accept_best(self.conn, rev)
+        for tid in rev:
+            self._track_changed(tid)
+        self.statusBar().showMessage(f"Año aceptado en {done} temas" + (f", {skipped} omitidos" if skipped else ""))
+        self._update_review_action()
+
+    def open_review(self):
+        dlg = ReviewDialog(self.conn, self)
+        dlg.changed.connect(self._track_changed)
+        dlg.show_requested.connect(self.select_track)
+        dlg.finished.connect(lambda _r: self._update_review_action())
+        self._review_dialog = dlg
+        dlg.show()
+
+    def select_track(self, tid: int):
+        row = self.model.index_by_id.get(tid)
+        if row is None:
+            return
+        pidx = self.proxy.mapFromSource(self.model.index(row, COL["artist"]))
+        if not pidx.isValid():      # oculto por los filtros: se limpian
+            self.clear_filters()
+            pidx = self.proxy.mapFromSource(self.model.index(row, COL["artist"]))
+        if pidx.isValid():
+            self.table.selectRow(pidx.row())
+            self.table.scrollTo(pidx)
+        self.detail.show_track(tid)
+        self.raise_()
+
+    def _update_review_action(self):
+        n = self.conn.execute("SELECT COUNT(*) FROM tracks WHERE year_status='review' AND status!='not_found' "
+                              "AND COALESCE(year_src,'')!='manual'").fetchone()[0]
+        self.act_review.setText(f"Revisar años ({n})...")
 
     def _set_listened(self, ids, val):
         db.set_listened(self.conn, ids, val)
@@ -619,6 +665,7 @@ class MainWindow(QMainWindow):
 
     def _identify_done(self, result):
         self._flush_refresh()
+        self._update_review_action()
         n = db.count_pending(self.conn, "identify")
         if result.startswith("error"):
             self.lbl_online.setText("Error en la identificación online (ver informe de errores)")

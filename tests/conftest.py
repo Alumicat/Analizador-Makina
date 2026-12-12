@@ -91,3 +91,11 @@ def music_folder(tmp_path_factory):
     (base / "Roto - Corrupto.mp3").write_bytes(b"esto no es audio" * 100)
     (base / "notas.txt").write_text("no es audio")
     return base
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    yield app

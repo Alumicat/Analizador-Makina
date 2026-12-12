@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFormLayout, QHBoxLayout, QHea
                                QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
-from .. import db, platform_utils
+from .. import db, platform_utils, review
 from ..musical_key import camelot_name
 from .table_model import TYPE_LABELS, fmt_duration, year_origin
 
@@ -45,16 +45,25 @@ class DetailPanel(QWidget):
 
         lay.addWidget(QLabel("<b>Candidatas de año</b> (doble clic abre la ficha online)"))
         self.cands = QTableWidget(0, 4)
-        self.cands.setHorizontalHeaderLabels(["Año", "Fuente", "Edición", "Punt."])
+        self.cands.setHorizontalHeaderLabels(["Año", "Fuente", "Edición", "Confianza"])
+        self.cands.horizontalHeaderItem(3).setToolTip(
+            "Confianza de la candidata. La primera fila es la mejor: la de más confianza y,\n"
+            "si varias empatan, la edición más antigua.")
         self.cands.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.cands.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.cands.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.cands.verticalHeader().setVisible(False)
         self.cands.cellDoubleClicked.connect(self._open_candidate)
         lay.addWidget(self.cands, 2)
+        crow = QHBoxLayout()
+        self.btn_best = QPushButton("✔ Aceptar la mejor")
+        self.btn_best.setToolTip("Acepta la candidata de la primera fila con un clic (queda como año manual)")
+        self.btn_best.clicked.connect(self._accept_best)
         self.btn_use = QPushButton("Usar el año seleccionado")
         self.btn_use.clicked.connect(self._use_candidate)
-        lay.addWidget(self.btn_use)
+        crow.addWidget(self.btn_best)
+        crow.addWidget(self.btn_use)
+        lay.addLayout(crow)
 
         lay.addWidget(QLabel("<b>Comentario</b>"))
         self.comment = QPlainTextEdit()
@@ -126,20 +135,23 @@ class DetailPanel(QWidget):
               "error": "Error: " + (t.get("error") or "")}[t["status"]]
         self.fields["status"].setText(st)
         self.cands.setRowCount(0)
-        self._cand_rows = db.get_candidates(self.conn, track_id)
-        self.cands.setRowCount(len(self._cand_rows))
-        for i, c in enumerate(self._cand_rows):
+        ranked = review.rank(db.get_candidates(self.conn, track_id))
+        self._cand_rows = [c for _, c in ranked]
+        self.cands.setRowCount(len(ranked))
+        for i, (conf, c) in enumerate(ranked):
             rel = c["release"] or ""
             if c["artist"] or c["title"]:
                 rel = f"{c['artist'] or ''} - {c['title'] or ''} · {rel}".strip(" ·-")
-            vals = [str(c["year"]), SOURCE_NAMES.get(c["source"], c["source"]), rel,
-                    "" if c["score"] is None else f"{c['score']:.2f}"]
+            vals = [str(c["year"]), SOURCE_NAMES.get(c["source"], c["source"]), rel, f"{conf * 100:.0f} %"]
             for j, v in enumerate(vals):
-                it = QTableWidgetItem(v)
+                it = QTableWidgetItem(("★ " if i == 0 and j == 0 else "") + v)
                 if j == 2:
                     it.setToolTip(rel + (f"\n{c['url']}" if c["url"] else ""))
                 self.cands.setItem(i, j, it)
-        self.btn_use.setEnabled(bool(self._cand_rows))
+        if ranked:
+            self.cands.selectRow(0)
+        self.btn_use.setEnabled(bool(ranked))
+        self.btn_best.setEnabled(bool(ranked) and t["year_src"] != "manual")
         self.comment.setPlainText(t["comment"] or "")
 
     def _use_candidate(self):
@@ -149,6 +161,13 @@ class DetailPanel(QWidget):
         if self.track_id is None or r < 0 or r >= len(self._cand_rows):
             return
         choose_candidate(self.conn, self.track_id, self._cand_rows[r]["id"])
+        self.changed.emit(self.track_id)
+        self.show_track(self.track_id)
+
+    def _accept_best(self):
+        if self.track_id is None:
+            return
+        review.accept_best(self.conn, [self.track_id])
         self.changed.emit(self.track_id)
         self.show_track(self.track_id)
 
