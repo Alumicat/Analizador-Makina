@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+*.spec.bak
+bin/
+.venv/
+venv/
+src/analizador_makina/_build_info.py
+*.zip
+informe_*.csv

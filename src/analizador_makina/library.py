@@ -1,0 +1,216 @@
+"""Lógica de biblioteca: aplicar resultados, recalcular y motor de análisis.
+
+Sin dependencias de Qt, para poder probarlo y usarlo desde la línea de comandos.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import multiprocessing
+import os
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from typing import Callable
+
+from . import analysis, config as config_mod, db, platform_utils, vocal
+
+log = logging.getLogger("analizador.library")
+
+
+def db_path() -> str:
+    return os.path.join(platform_utils.data_dir(), "biblioteca.sqlite")
+
+
+def user_model_path() -> str:
+    return os.path.join(platform_utils.data_dir(), "modelo_vocal_usuario.json")
+
+
+def base_model_path() -> str:
+    return platform_utils.resource_path("models", "vocal_base.json")
+
+
+def load_classifier() -> vocal.VocalClassifier:
+    """Modelo del usuario (calibración) > modelo base incluido > reglas iniciales."""
+    for p in (user_model_path(), base_model_path()):
+        if os.path.exists(p):
+            try:
+                return vocal.VocalClassifier.load(p)
+            except (OSError, ValueError, TypeError) as e:
+                log.warning("Modelo de voz dañado (%s): %s", p, e)
+    return vocal.default_classifier()
+
+
+def apply_analysis(conn, track_id: int, res: dict, cfg: config_mod.Config,
+                   clf: vocal.VocalClassifier, commit: bool = True) -> None:
+    """Guarda el análisis y actualiza BPM, tono y tipo, salvo los manuales."""
+    feats = res.get("vocal_features") or {}
+    prob = clf.predict_proba(feats) if feats else None
+    res["vocal_prob"] = prob
+    db.save_analysis(conn, track_id, res, commit=False)
+    bpm = analysis_bpm(res.get("bpm_raw"), cfg)
+    if bpm is not None:
+        db.set_field(conn, track_id, "bpm", bpm, "analysis", commit=False)
+    if res.get("key"):
+        db.set_field(conn, track_id, "musical_key", res["key"], "analysis", commit=False)
+    if prob is not None:
+        vt = "vocal" if prob >= cfg.vocal_threshold else "melodia"
+        db.set_field(conn, track_id, "vtype", vt, "analysis", commit=False)
+    if res.get("duration"):
+        conn.execute("UPDATE tracks SET duration=COALESCE(duration, ?) WHERE id=?", (res["duration"], track_id))
+    if commit:
+        conn.commit()
+
+
+def analysis_bpm(bpm_raw, cfg) -> float | None:
+    from .tempo import fold_bpm
+
+    return fold_bpm(bpm_raw, cfg.bpm_min, cfg.bpm_max)
+
+
+def recompute_from_analysis(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier) -> int:
+    """Tras cambiar umbral, rango de BPM o modelo: recalcula sin volver a analizar."""
+    n = 0
+    for r in conn.execute("SELECT track_id, bpm_raw, vocal_features FROM analysis").fetchall():
+        feats = json.loads(r["vocal_features"] or "{}")
+        prob = clf.predict_proba(feats) if feats else None
+        conn.execute("UPDATE analysis SET vocal_prob=? WHERE track_id=?", (prob, r["track_id"]))
+        conn.execute("UPDATE tracks SET vocal_prob=? WHERE id=?", (prob, r["track_id"]))
+        bpm = analysis_bpm(r["bpm_raw"], cfg)
+        if bpm is not None:
+            db.set_field(conn, r["track_id"], "bpm", bpm, "analysis", commit=False)
+        if prob is not None:
+            db.set_field(conn, r["track_id"], "vtype", "vocal" if prob >= cfg.vocal_threshold else "melodia",
+                         "analysis", commit=False)
+        n += 1
+    conn.commit()
+    return n
+
+
+class AnalysisRunner:
+    """Analiza la cola 'analyze' con varios procesos. Pausa, reanudación y cancelación.
+
+    on_progress(done, total, path) y on_result(track_id) se llaman desde el hilo
+    del runner. La escritura en la base de datos la hace solo este hilo.
+    """
+
+    def __init__(self, database: str, cfg: config_mod.Config, folder: str | None = None,
+                 on_progress: Callable[[int, int, str], None] | None = None,
+                 on_result: Callable[[int], None] | None = None,
+                 on_finished: Callable[[str], None] | None = None,
+                 workers: int | None = None):
+        self.database = database
+        self.cfg = cfg
+        self.folder = folder
+        self.on_progress = on_progress
+        self.on_result = on_result
+        self.on_finished = on_finished
+        self.workers = workers or platform_utils.cpu_workers(cfg.workers)
+        self._pause = threading.Event()
+        self._cancel = threading.Event()
+        self.done = 0
+        self.errors = 0
+        self.total = 0
+
+    def pause(self):
+        self._pause.set()
+
+    def resume(self):
+        self._pause.clear()
+
+    def cancel(self):
+        self._cancel.set()
+        self._pause.clear()
+
+    @property
+    def paused(self):
+        return self._pause.is_set()
+
+    def run(self) -> str:
+        conn = db.connect(self.database)
+        clf = load_classifier()
+        self.total = db.count_pending(conn, "analyze", self.folder)
+        if self.total == 0:
+            if self.on_finished:
+                self.on_finished("nada")
+            return "nada"
+        reason = "terminado"
+        in_flight: dict = {}
+        # 'spawn' como en Windows, también en Linux: mismo comportamiento en las pruebas
+        ctx = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=self.workers, initializer=analysis.worker_init,
+                                 mp_context=ctx) as ex:
+            queued: list[int] = []
+            submitted: set[int] = set()
+            while True:
+                if self._cancel.is_set():
+                    reason = "cancelado"
+                    break
+                # llenar la tubería si no está en pausa
+                if not self._pause.is_set():
+                    if not queued:
+                        queued = [t for t in db.next_tasks(conn, "analyze", self.workers * 4, self.folder)
+                                  if t not in submitted]
+                    while queued and len(in_flight) < self.workers * 2:
+                        tid = queued.pop(0)
+                        row = db.get_track(conn, tid)
+                        if row is None or row["status"] == "not_found":
+                            db.task_done(conn, tid, "analyze")
+                            continue
+                        submitted.add(tid)
+                        fut = ex.submit(analysis.analyze_file, tid, row["path"], row["duration"],
+                                        list(self.cfg.fragment_positions), float(self.cfg.fragment_seconds))
+                        in_flight[fut] = (tid, row["path"])
+                if not in_flight:
+                    if self._pause.is_set():
+                        time.sleep(0.2)
+                        continue
+                    break
+                finished, _ = wait(list(in_flight), timeout=0.3, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    tid, path = in_flight.pop(fut)
+                    try:
+                        res = fut.result()
+                    except Exception as e:  # noqa: BLE001 (p. ej. proceso muerto)
+                        res = {"track_id": tid, "error": f"{type(e).__name__}: {e}"}
+                    self._store(conn, tid, path, res, clf)
+                    self.done += 1
+                    if self.on_progress:
+                        self.on_progress(self.done, self.total, path)
+            if self._cancel.is_set():
+                for fut in in_flight:
+                    fut.cancel()
+                ex.shutdown(wait=True, cancel_futures=True)
+        conn.close()
+        if self.on_finished:
+            self.on_finished(reason)
+        return reason
+
+    def _store(self, conn, tid: int, path: str, res: dict, clf) -> None:
+        if res.get("error"):
+            self.errors += 1
+            log.warning("Error analizando %s: %s\n%s", path, res["error"], res.get("traceback", ""))
+            db.mark_status(conn, tid, "error", res["error"], commit=False)
+            db.task_failed(conn, tid, "analyze", res["error"], retry_in=None)
+        else:
+            apply_analysis(conn, tid, res, self.cfg, clf, commit=False)
+            if res.get("fp_error"):
+                log.warning("fpcalc falló en %s: %s", path, res["fp_error"])
+            db.task_done(conn, tid, "analyze", commit=False)
+            conn.commit()
+            try:
+                from .scanner import recover_by_fingerprint
+
+                kept = recover_by_fingerprint(conn, tid)
+                if kept:
+                    tid = kept
+            except Exception as e:  # noqa: BLE001
+                log.warning("Recuperación por huella falló: %s", e)
+        conn.commit()
+        if self.on_result:
+            self.on_result(tid)
+
+
+def enqueue_reanalysis(conn, track_ids: list[int]) -> None:
+    """Reanálisis a petición del usuario (lo manual sigue mandando)."""
+    db.enqueue(conn, track_ids, "analyze", force=True, priority=5)

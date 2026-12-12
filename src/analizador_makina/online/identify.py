@@ -1,0 +1,226 @@
+"""Identificación del año de lanzamiento. Nunca se usa la fecha del archivo.
+
+Orden: 1) etiqueta  2) huella AcoustID  3) texto en MusicBrainz y Discogs  4) sin identificar.
+
+Confianza alta (se acepta sola): puntuación AcoustID >= 0,9, o artista y título
+normalizados iguales y duración a ±5 s. Confianza media: estado "revisar" con
+candidatas. El año encontrado nunca se escribe en el archivo.
+
+Lo propuesto en el punto 3 del primer análisis: si el año viene de la etiqueta
+pero online aparece una edición más antigua con confianza alta, se conserva el
+de la etiqueta y se deja un aviso.
+"""
+from __future__ import annotations
+
+import logging
+import time
+from typing import Callable
+
+from .. import db
+from ..config import Config
+from ..filename_parser import same_artist, same_title
+from . import acoustid, discogs, musicbrainz
+from .http import Client, OfflineError, ServiceError
+
+log = logging.getLogger("analizador.identify")
+
+ACOUSTID_HIGH = 0.9
+ACOUSTID_MIN = 0.5
+DURATION_TOL = 5.0
+
+
+class Identifier:
+    def __init__(self, conn, cfg: Config, offline: bool = False, client: Client | None = None,
+                 use_discogs: bool | None = None):
+        self.conn = conn
+        self.cfg = cfg
+        self.offline = offline or not cfg.online_enabled
+        self.client = client or Client(conn)
+        self.use_discogs = bool(cfg.discogs_token) if use_discogs is None else use_discogs
+        self.stats = {"tag": 0, "online": 0, "review": 0, "unidentified": 0, "errors": 0}
+
+    # -- cola ------------------------------------------------------------------
+    def pending_ids(self, limit: int, folder: str | None = None) -> list[int]:
+        """Primero los temas sin año en la etiqueta: son los que más ganan."""
+        sql = """SELECT q.track_id FROM queue q JOIN tracks t ON t.id=q.track_id
+                 WHERE q.task='identify' AND q.state='pending' AND q.next_try <= ?
+                 AND t.status = 'ok'"""
+        params: list = [time.time()]
+        if folder:
+            import os
+
+            sql += " AND (t.folder = ? OR t.folder LIKE ?)"
+            params += [folder, folder.rstrip("\\/") + os.sep + "%"]
+        sql += """ ORDER BY q.priority DESC,
+                   CASE WHEN t.year_src='tag' THEN 1 ELSE 0 END,
+                   CASE WHEN t.analyzed=1 THEN 0 ELSE 1 END, q.track_id LIMIT ?"""
+        params.append(limit)
+        return [r[0] for r in self.conn.execute(sql, params)]
+
+    def process_pending(self, limit: int = 1_000_000, folder: str | None = None,
+                        should_stop: Callable[[], bool] | None = None,
+                        on_progress: Callable[[int, int], None] | None = None) -> str:
+        """Procesa la cola. Devuelve 'terminado', 'detenido' o 'sin conexión'.
+
+        Sin conexión no se hace nada: los temas con año en la etiqueta ya lo
+        tienen desde el escaneo y el resto se queda pendiente para después.
+        """
+        if self.offline:
+            return "sin conexión"
+        done = 0
+        total = len(self.pending_ids(limit, folder))
+        while done < limit:
+            ids = self.pending_ids(min(50, limit - done), folder)
+            if not ids:
+                return "terminado"
+            for tid in ids:
+                if should_stop and should_stop():
+                    return "detenido"
+                try:
+                    self.identify_track(tid)
+                    db.task_done(self.conn, tid, "identify")
+                except OfflineError as e:
+                    log.warning("Sin conexión; la identificación se retomará más tarde: %s", e)
+                    db.task_failed(self.conn, tid, "identify", f"Sin conexión: {e}", retry_in=60, max_attempts=10_000)
+                    return "sin conexión"
+                except ServiceError as e:
+                    self.stats["errors"] += 1
+                    log.warning("Error de servicio en tema %s: %s", tid, e)
+                    row = self.conn.execute("SELECT attempts FROM queue WHERE track_id=? AND task='identify'",
+                                            (tid,)).fetchone()
+                    attempts = row["attempts"] if row else 0
+                    db.task_failed(self.conn, tid, "identify", str(e),
+                                   retry_in=(60 * 2 ** attempts) if e.retry else None)
+                except Exception as e:  # noqa: BLE001
+                    self.stats["errors"] += 1
+                    log.exception("Error identificando tema %s", tid)
+                    db.task_failed(self.conn, tid, "identify", f"{type(e).__name__}: {e}", retry_in=None)
+                done += 1
+                if on_progress:
+                    on_progress(done, total)
+        return "terminado"
+
+    # -- un tema ---------------------------------------------------------------
+    def identify_track(self, track_id: int) -> str:
+        t = db.get_track(self.conn, track_id)
+        if t is None:
+            return "none"
+        if t["year_src"] == "manual":
+            return "manual"
+        tag_year = t["year"] if t["year_src"] == "tag" else None
+        duration = t["duration"]
+
+        if self.offline:
+            raise OfflineError("modo sin conexión")
+
+        candidates: list[dict] = []
+        high: list[dict] = []
+
+        # 2) Huella acústica
+        an = db.get_analysis(self.conn, track_id)
+        key = self.cfg.effective_acoustid_key
+        if an is not None and an["fingerprint"] and key:
+            results = acoustid.lookup(self.client, key, an["fingerprint"], an["fp_duration"] or duration or 0)
+            ac = acoustid.candidates_from_results(results, ACOUSTID_MIN)
+            candidates += ac
+            high += [c for c in ac if c["score"] >= ACOUSTID_HIGH]
+
+        # 3) Texto
+        if not high:
+            artist, title = t["artist"], t["title"]
+            if title:
+                recs = musicbrainz.search_recordings(self.client, artist, title)
+                mb = [c for c in musicbrainz.candidates_from_recordings(recs)
+                      if same_title(c["title"], title) and (not artist or same_artist(c["artist"], artist))]
+                for c in mb:
+                    if self._duration_ok(c.get("duration"), duration):
+                        high.append(c)
+                candidates += mb
+                if self.use_discogs and self.cfg.discogs_token:
+                    dc = self._discogs(artist, title, duration)
+                    candidates += dc
+                    high += [c for c in dc if c.get("_high")]
+
+        for c in candidates:
+            c.pop("_high", None)
+        candidates = _dedupe(candidates)
+        db.replace_candidates(self.conn, track_id, candidates, commit=False)
+
+        best_high = min((c["year"] for c in high), default=None)
+        if tag_year:
+            warning = None
+            if best_high and best_high < tag_year:
+                warning = f"Online aparece una edición de {best_high}, anterior al año de la etiqueta"
+            self.conn.execute("UPDATE tracks SET year_warning=? WHERE id=?", (warning, track_id))
+            db.save_ident(self.conn, track_id, tag_year, "tag", "high", warning or "", commit=False)
+            db.set_year_status(self.conn, track_id, "ok", commit=False)
+            self.conn.commit()
+            self.stats["tag"] += 1
+            return "tag"
+        if best_high:
+            method = next(c["source"] for c in high if c["year"] == best_high)
+            db.set_field(self.conn, track_id, "year", best_high, "online", commit=False)
+            db.set_year_status(self.conn, track_id, "ok", commit=False)
+            db.save_ident(self.conn, track_id, best_high, method, "high", commit=False)
+            self.conn.commit()
+            self.stats["online"] += 1
+            return "online"
+        if candidates:
+            db.set_year_status(self.conn, track_id, "review", commit=False)
+            db.save_ident(self.conn, track_id, min(c["year"] for c in candidates), "candidates", "medium",
+                          commit=False)
+            self.conn.commit()
+            self.stats["review"] += 1
+            return "review"
+        db.set_year_status(self.conn, track_id, "unidentified", commit=False)
+        db.save_ident(self.conn, track_id, None, "none", "none", commit=False)
+        self.conn.commit()
+        self.stats["unidentified"] += 1
+        return "unidentified"
+
+    @staticmethod
+    def _duration_ok(a, b) -> bool:
+        return a is not None and b is not None and abs(float(a) - float(b)) <= DURATION_TOL
+
+    def _discogs(self, artist, title, duration) -> list[dict]:
+        token = self.cfg.discogs_token
+        results = discogs.search(self.client, token, artist, title)
+        cands = discogs.candidates_from_search(results)
+        # Verificar la pista (título y duración) en las 3 ediciones más antiguas
+        for c in sorted(cands, key=lambda c: c["year"])[:3]:
+            try:
+                rel = discogs.release(self.client, token, c["release_id"])
+            except ServiceError:
+                continue
+            tr = discogs.find_track(rel, lambda tt: same_title(tt, title))
+            if tr is None:
+                continue
+            c["title"] = tr.get("title")
+            rel_artist = ", ".join(a.get("name", "") for a in rel.get("artists") or [])
+            tr_artist = ", ".join(a.get("name", "") for a in tr.get("artists") or []) or rel_artist
+            if artist and not same_artist(tr_artist, artist):
+                continue
+            if self._duration_ok(discogs.parse_duration(tr.get("duration")), duration):
+                c["_high"] = True
+        for c in cands:
+            c.pop("release_id", None)
+        return cands
+
+
+def _dedupe(cands: list[dict]) -> list[dict]:
+    seen, out = set(), []
+    for c in sorted(cands, key=lambda c: (c["year"], c["source"])):
+        k = (c["year"], c["source"], c.get("release"), c.get("ext_id"))
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(c)
+    return out[:40]
+
+
+def choose_candidate(conn, track_id: int, candidate_id: int) -> None:
+    """El usuario elige una candidata con un clic: pasa a ser año manual."""
+    row = conn.execute("SELECT year FROM year_candidates WHERE id=? AND track_id=?",
+                       (candidate_id, track_id)).fetchone()
+    if row:
+        db.set_field(conn, track_id, "year", row["year"], "manual")

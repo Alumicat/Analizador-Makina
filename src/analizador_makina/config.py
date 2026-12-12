@@ -1,0 +1,86 @@
+"""Configuración local del usuario (config.json en su carpeta de datos).
+
+Aquí van el token de Discogs, la clave de AcoustID propia si la hay, el umbral
+de vocal, el rango de BPM y el resto de ajustes. Nunca se sube a ningún sitio.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+
+from . import platform_utils
+
+DEFAULT_BPM_MIN = 120.0
+DEFAULT_BPM_MAX = 250.0
+DEFAULT_VOCAL_THRESHOLD = 0.5
+DEFAULT_LISTENED_SECONDS = 15
+# Fragmentos analizados: posiciones (fracción del tema) y duración en segundos
+DEFAULT_FRAGMENT_POSITIONS = [0.2, 0.4, 0.6, 0.8]
+DEFAULT_FRAGMENT_SECONDS = 24.0
+
+
+def builtin_acoustid_key() -> str:
+    """Clave de aplicación de AcoustID incluida en la compilación (secreto de GitHub)."""
+    try:
+        from . import _build_info  # generado por la compilación, no está en git
+
+        return getattr(_build_info, "ACOUSTID_API_KEY", "") or ""
+    except ImportError:
+        return os.environ.get("ACOUSTID_API_KEY", "")
+
+
+@dataclass
+class Config:
+    discogs_token: str = ""
+    acoustid_key: str = ""          # propia del usuario; vacía = la incluida
+    listened_seconds: int = DEFAULT_LISTENED_SECONDS
+    vocal_threshold: float = DEFAULT_VOCAL_THRESHOLD
+    bpm_min: float = DEFAULT_BPM_MIN
+    bpm_max: float = DEFAULT_BPM_MAX
+    workers: int = 0                # 0 = automático (núcleos - 1)
+    fragment_positions: list = field(default_factory=lambda: list(DEFAULT_FRAGMENT_POSITIONS))
+    fragment_seconds: float = DEFAULT_FRAGMENT_SECONDS
+    online_enabled: bool = True
+    first_run_done: bool = False
+    volume: int = 80
+    hidden_columns: list = field(default_factory=list)
+    column_widths: dict = field(default_factory=dict)
+    window_geometry: str = ""
+    window_state: str = ""
+
+    @property
+    def effective_acoustid_key(self) -> str:
+        return self.acoustid_key.strip() or builtin_acoustid_key()
+
+    def reset_calibration(self) -> None:
+        self.vocal_threshold = DEFAULT_VOCAL_THRESHOLD
+        self.bpm_min = DEFAULT_BPM_MIN
+        self.bpm_max = DEFAULT_BPM_MAX
+
+
+def config_path() -> str:
+    return os.path.join(platform_utils.data_dir(), "config.json")
+
+
+def load() -> Config:
+    path = config_path()
+    cfg = Config()
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            for k, v in data.items():
+                if hasattr(cfg, k):
+                    setattr(cfg, k, v)
+        except (OSError, ValueError):
+            pass  # configuración dañada: se usan los valores por defecto
+    return cfg
+
+
+def save(cfg: Config) -> None:
+    path = config_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(asdict(cfg), fh, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
