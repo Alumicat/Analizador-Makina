@@ -1,15 +1,19 @@
-"""Lectura de etiquetas e información técnica. SOLO LECTURA.
+"""Lectura de etiquetas e información técnica con tinytag (MIT). SOLO LECTURA.
 
-El archivo se abre siempre con open(path, 'rb') y se le pasa a mutagen el
-objeto ya abierto, así mutagen no puede escribir aunque quisiera. Nunca se
-llama a save() ni a delete().
+tinytag solo sabe leer: abre el archivo con open(path, 'rb') y no tiene ninguna
+función de escritura. Aquí nunca se escribe nada en los archivos de música.
 """
 from __future__ import annotations
 
 import datetime
+import os
 import re
 
 _YEAR_RE = re.compile(r"(19[5-9]\d|20\d{2})")
+
+# Claves de "fecha original" que tinytag deja en .other según el formato
+_ORIGINAL_KEYS = ("tdor", "tory", "originaldate", "originalyear", "original_date", "original_year",
+                  "xdor", "origyear")
 
 
 def parse_year(value) -> int | None:
@@ -30,53 +34,42 @@ def parse_year(value) -> int | None:
     return y
 
 
-def _first(tags, *keys):
-    if tags is None:
+def _clean(s) -> str | None:
+    if s is None:
         return None
-    for k in keys:
-        try:
-            v = tags.get(k)
-        except Exception:  # noqa: BLE001
-            v = None
-        if v:
-            if isinstance(v, (list, tuple)):
-                v = v[0] if v else None
-            if v is not None:
-                s = str(v).strip()
-                if s:
-                    return s
+    s = str(s).replace("\x00", "").strip()
+    return s or None
+
+
+def _original_year(other: dict) -> int | None:
+    for k, v in (other or {}).items():
+        lk = k.lower()
+        if lk in _ORIGINAL_KEYS or lk.endswith(":originaldate") or lk.endswith(":originalyear"):
+            y = parse_year(v)
+            if y:
+                return y
     return None
 
 
 def read_file_info(path: str) -> dict:
-    """Devuelve artista, título, año de etiqueta e información técnica.
+    """Artista, título, año de etiqueta, duración, bitrate y frecuencia.
 
     Lanza excepción si el archivo no se puede leer; el que llama lo marca con error.
     """
-    import mutagen
+    from tinytag import TinyTag
 
-    info: dict = {"artist": None, "title": None, "year": None, "duration": None,
-                  "bitrate": None, "samplerate": None, "codec": None}
-    with open(path, "rb") as fh:  # solo lectura
-        audio = mutagen.File(fh, easy=True)
-        if audio is None:
-            raise ValueError("Formato de audio no reconocido")
-        tags = audio.tags
-        info["artist"] = _first(tags, "artist", "albumartist")
-        info["title"] = _first(tags, "title")
-        # año original si existe; si no, fecha de la edición
-        info["year"] = parse_year(_first(tags, "originaldate", "originalyear")) or \
-            parse_year(_first(tags, "date", "year"))
-        st = getattr(audio, "info", None)
-        if st is not None:
-            length = getattr(st, "length", None)
-            info["duration"] = float(length) if length else None
-            br = getattr(st, "bitrate", None)
-            info["bitrate"] = int(round(br / 1000)) if br else None
-            info["samplerate"] = getattr(st, "sample_rate", None)
-            info["codec"] = getattr(st, "codec", None) or type(audio).__name__.replace("Easy", "")
-    if info["bitrate"] is None and info["duration"]:
-        import os
-
+    t = TinyTag.get(path, image=False)
+    info = {
+        "artist": _clean(t.artist) or _clean(getattr(t, "albumartist", None)),
+        "title": _clean(t.title),
+        "year": _original_year(getattr(t, "other", {}) or {}) or parse_year(t.year),
+        "duration": float(t.duration) if t.duration else None,
+        "bitrate": int(round(t.bitrate)) if t.bitrate else None,
+        "samplerate": int(t.samplerate) if t.samplerate else None,
+        "codec": None,
+    }
+    if not info["duration"]:
+        raise ValueError("No se pudo leer la duración (¿archivo dañado?)")
+    if info["bitrate"] is None:
         info["bitrate"] = int(round(os.path.getsize(path) * 8 / info["duration"] / 1000))
     return info

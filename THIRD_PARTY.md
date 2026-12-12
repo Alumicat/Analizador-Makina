@@ -26,34 +26,40 @@ El clasificador logístico (`vocal.py`) y sus pesos entrenados son código y dat
 
 ## Programas incluidos en el paquete
 
-| Componente | Uso | Licencia | Origen |
+Revisado el 12-12-2026 sobre los binarios que descarga `scripts/build_exe.ps1`:
+
+| Componente | Uso | Licencia del binario | Cómo se ha comprobado |
 |---|---|---|---|
-| FFmpeg (build LGPL de BtbN) | decodificar fragmentos; plan B del reproductor | LGPL 2.1+ | github.com/BtbN/FFmpeg-Builds (variante `win64-lgpl`). Texto en `bin/FFMPEG_LICENSE.txt`. Código fuente: ffmpeg.org |
-| fpcalc (Chromaprint 1.5.1) | huella acústica para AcoustID | LGPL 2.1+ (incluye FFmpeg LGPL) | github.com/acoustid/chromaprint/releases |
+| `ffmpeg.exe`, `ffprobe.exe` (BtbN/FFmpeg-Builds, variante `win64-lgpl`) | decodificar fragmentos; plan B del reproductor | **LGPL 3.0 o posterior** | La variante `lgpl` de BtbN se configura con `--enable-version3` y sin `--enable-gpl` (`variants/defaults-lgpl.sh`, licencia `COPYING.LGPLv3`). Ojo: no es LGPL 2.1, es LGPL v3 por `version3`. |
+| `fpcalc.exe` (Chromaprint 1.5.1, release oficial) | huella acústica para AcoustID | Chromaprint **MIT** + FFmpeg 4.4.1 enlazado estáticamente **LGPL 2.1 o posterior** | Las cadenas del .exe incluyen la configuración de FFmpeg (sin `--enable-gpl` ni `--enable-nonfree`) y `libavcodec license: LGPL version 2.1 or later`. |
+
+Garantías en el build:
+
+- `build_exe.ps1` ejecuta `ffmpeg -buildconf` y `ffprobe -buildconf` y **aborta** si aparece `--enable-gpl` o
+  `--enable-nonfree`; comprueba también que `-L` declara la LGPL y que `fpcalc.exe` declara FFmpeg LGPL.
+- El paquete lleva `bin/FFMPEG_LICENSE.txt` (texto de la licencia del build) y `bin/FUENTES_FFMPEG_FPCALC.txt`
+  con la versión exacta de ffmpeg, el enlace al commit de su código fuente, la configuración usada y los
+  enlaces al código de Chromaprint 1.5.1 y FFmpeg 4.4.1.
+- Se usan como programas separados (se invocan por línea de comandos, no se enlazan con la aplicación), así
+  que la licencia MIT del proyecto no se ve afectada; quien reciba el .zip puede sustituir los .exe.
+- Limitación: BtbN publica `latest` cada día, así que la versión exacta de ffmpeg cambia entre builds; por eso
+  se registra en `FUENTES_FFMPEG_FPCALC.txt` en cada paquete.
 
 ## Bibliotecas de Python
 
 | Biblioteca | Licencia | Nota |
 |---|---|---|
-| PySide6 / Qt 6 (Essentials + Addons) | LGPL v3 | Enlazado dinámicamente (DLL separadas en el paquete); se puede sustituir. Qt Multimedia usa su propio FFmpeg LGPL. |
+| Python 3.13 (intérprete incluido por PyInstaller) | PSF License | |
+| PySide6 / Qt 6 (Essentials + Addons) | LGPL v3 | Enlazado dinámicamente (DLL separadas en el paquete); se pueden sustituir. Qt Multimedia usa su propio FFmpeg LGPL. |
+| tinytag 2.3.2 | MIT | Lectura de etiquetas; abre los archivos en modo `rb` (solo lectura). Sustituye a mutagen (GPL). |
 | onnxruntime | MIT | |
 | numpy | BSD-3-Clause | |
 | scipy | BSD-3-Clause | |
-| **mutagen** | **GPL-2.0-or-later** | Ver aviso abajo. |
-| requests | Apache 2.0 | dependencias: urllib3 (MIT), idna (BSD), charset-normalizer (MIT), certifi (MPL 2.0) |
+| requests | Apache 2.0 | dependencias: urllib3 (MIT), idna (BSD-3), charset-normalizer (MIT), certifi (MPL 2.0) |
 | PyInstaller (solo para compilar) | GPL 2.0 con excepción de bootloader | La excepción permite distribuir el ejecutable con cualquier licencia. |
 
-### ⚠ Aviso de licencia: mutagen (GPL)
-
-mutagen es GPL-2.0-or-later. Distribuir el paquete con mutagen dentro obliga a que la aplicación completa
-se distribuya bajo una licencia compatible con la GPL y con su código fuente disponible. Opciones:
-
-1. **Licenciar Analizador Makina como GPL-3.0-or-later** (compatible con LGPL v3 de Qt y Apache 2.0 de
-   YAMNet) y mantener el repositorio con el código accesible para quien reciba el .zip. **Recomendado.**
-2. Sustituir mutagen por **tinytag** (MIT), que además es de solo lectura por diseño; habría que comprobar
-   que lee bien todos los formatos y la fecha original.
-
-Pendiente de decisión del propietario del repositorio. El repositorio todavía no tiene archivo LICENSE.
+Todas las licencias anteriores son compatibles con distribuir Analizador Makina bajo **MIT** (archivo
+`LICENSE`). Ya no se usa ningún componente GPL dentro del paquete.
 
 ## Servicios online consultados
 

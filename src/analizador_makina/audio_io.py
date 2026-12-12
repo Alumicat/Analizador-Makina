@@ -38,7 +38,7 @@ def decode_segment(path: str, start: float, duration: float, sr: int = 16000,
 
 
 def probe_duration(path: str) -> float | None:
-    """Duración con ffprobe si mutagen no la dio."""
+    """Duración con ffprobe si las etiquetas no la dieron."""
     probe = platform_utils.bin_path("ffprobe")
     if not probe:
         return None

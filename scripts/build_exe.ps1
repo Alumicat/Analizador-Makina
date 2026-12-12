@@ -45,9 +45,45 @@ function Get-Tools {
     Remove-Item -Recurse -Force $tmp
     & .\bin\ffmpeg.exe -hide_banner -version | Select-Object -First 1
     & .\bin\fpcalc.exe -version
+    Test-Licenses
 }
 
-if (-not $SkipDownload) { Get-Tools }
+# Comprueba que lo empaquetado sigue siendo LGPL: si un build trae --enable-gpl o
+# --enable-nonfree, el paquete no se genera.
+function Test-Licenses {
+    foreach ($exe in @("bin\ffmpeg.exe", "bin\ffprobe.exe")) {
+        $conf = (& ".\$exe" -hide_banner -buildconf 2>&1) -join " "
+        if ($conf -match "--enable-gpl|--enable-nonfree") {
+            throw "$exe se compiló con opciones GPL o nonfree: no se puede empaquetar."
+        }
+        $lic = (& ".\$exe" -hide_banner -L 2>&1) -join " "
+        if ($lic -notmatch "Lesser General Public") { throw "$exe no declara licencia LGPL." }
+    }
+    $bytes = [System.IO.File]::ReadAllBytes("bin\fpcalc.exe")
+    $text = [System.Text.Encoding]::ASCII.GetString($bytes)
+    if ($text -match "--enable-gpl|--enable-nonfree") { throw "fpcalc.exe incluye FFmpeg GPL/nonfree." }
+    if ($text -notmatch "libavcodec license: LGPL") { throw "fpcalc.exe no declara FFmpeg LGPL." }
+    # Versión exacta y origen del código fuente, para cumplir la LGPL
+    $ver = (& .\bin\ffmpeg.exe -hide_banner -version | Select-Object -First 1)
+    $commit = if ($ver -match "-g([0-9a-f]{7,})") { $Matches[1] } else { "desconocido" }
+    $conf = (& .\bin\ffmpeg.exe -hide_banner -buildconf 2>&1) -join "`n"
+    @(
+        "FFmpeg incluido en Analizador Makina",
+        $ver,
+        "Build: BtbN/FFmpeg-Builds, variante win64-lgpl (LGPL 3.0 o posterior).",
+        "Codigo fuente de esta version: https://github.com/FFmpeg/FFmpeg/commit/$commit",
+        "Scripts del build: https://github.com/BtbN/FFmpeg-Builds",
+        "",
+        "fpcalc 1.5.1: Chromaprint (MIT) enlazado estaticamente con FFmpeg 4.4.1 (LGPL 2.1 o posterior).",
+        "Codigo fuente: https://github.com/acoustid/chromaprint/tree/v1.5.1 y https://ffmpeg.org/releases/ffmpeg-4.4.1.tar.xz",
+        "",
+        "Configuracion de ffmpeg:",
+        $conf
+    ) | Set-Content -Encoding UTF8 "bin\FUENTES_FFMPEG_FPCALC.txt"
+    Write-Host "Licencias comprobadas: ffmpeg y ffprobe LGPL (sin GPL/nonfree), fpcalc con FFmpeg LGPL."
+}
+
+if (-not $SkipDownload) { Get-Tools } else { Test-Licenses }
 if ($OnlyTools) { exit 0 }
 
 # Clave de AcoustID: solo desde el entorno (secreto de GitHub)
@@ -68,6 +104,8 @@ $App = "dist\AnalizadorMakina"
 New-Item -ItemType Directory -Force -Path "$App\bin" | Out-Null
 Copy-Item "bin\ffmpeg.exe", "bin\ffprobe.exe", "bin\fpcalc.exe" "$App\bin\" -Force
 if (Test-Path "bin\FFMPEG_LICENSE.txt") { Copy-Item "bin\FFMPEG_LICENSE.txt" "$App\bin\" -Force }
+Copy-Item "bin\FUENTES_FFMPEG_FPCALC.txt" "$App\bin\" -Force
+Copy-Item "LICENSE" "$App\LICENSE.txt" -Force
 Copy-Item "README.md" "$App\LEEME.md" -Force
 Copy-Item "THIRD_PARTY.md" "$App\" -Force
 

@@ -10,3 +10,25 @@ venv/
 src/analizador_makina/_build_info.py
 *.zip
 informe_*.csv
+
+# Audio: nunca se sube música al repositorio
+*.mp3
+*.MP3
+*.flac
+*.FLAC
+*.wav
+*.WAV
+*.m4a
+*.M4A
+*.ogg
+*.OGG
+*.oga
+*.opus
+*.aac
+*.wma
+*.aif
+*.aiff
+*.alac
+*.ape
+*.wv
+*.mp4

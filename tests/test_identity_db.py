@@ -6,22 +6,35 @@ import pytest
 from analizador_makina import db, identity, library, scanner
 
 
-def test_identity_ignores_tags_and_path(music_folder, tmp_path):
-    import mutagen
+def _replace_id3v2(path, title: str):
+    """Sustituye la cabecera ID3v2 por otra de distinto tamaño (como haría otro programa al
+    reetiquetar). Solo en esta prueba y sobre una copia."""
+    data = path.read_bytes()
+    start = 0
+    if data[:3] == b"ID3":
+        size = (data[6] << 21) | (data[7] << 14) | (data[8] << 7) | data[9]
+        start = 10 + size
+    text = b"\x03" + title.encode("utf-8")
+    frame = b"TIT2" + len(text).to_bytes(4, "big") + b"\x00\x00" + text
+    body = frame + b"\x00" * 300  # relleno
+    n = len(body)
+    syncsafe = bytes([(n >> 21) & 0x7F, (n >> 14) & 0x7F, (n >> 7) & 0x7F, n & 0x7F])
+    path.write_bytes(b"ID3\x04\x00\x00" + syncsafe + body + data[start:])
 
+
+def test_identity_ignores_tags_and_path(music_folder, tmp_path):
     src = music_folder / "01 - DJ Prueba - Tema Uno (Original Mix).mp3"
     a = tmp_path / "a.mp3"
     b = tmp_path / "otra" / "renombrado.mp3"
     b.parent.mkdir()
     shutil.copy(src, a)
     shutil.copy(src, b)
-    # (solo en esta prueba, sobre una copia) se reescriben las etiquetas
-    f = mutagen.File(str(b), easy=True)
-    f["title"] = "Un título mucho más largo que cambia el tamaño de la cabecera ID3"
-    f["artist"] = "Otro"
-    f.save()
+    _replace_id3v2(b, "Un título mucho más largo que cambia el tamaño de la cabecera ID3")
     assert os.path.getsize(a) != os.path.getsize(b)
     assert identity.compute_identity(str(a)) == identity.compute_identity(str(b))
+    from analizador_makina import tags
+
+    assert tags.read_file_info(str(b))["title"].startswith("Un título mucho")
 
 
 @pytest.mark.parametrize("name", ["*.flac", "*.wav", "*.m4a", "*.ogg"])
