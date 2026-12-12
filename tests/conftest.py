@@ -9,7 +9,10 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
-HAS_FFMPEG = shutil.which("ffmpeg") is not None
+from analizador_makina import platform_utils  # noqa: E402
+
+FFMPEG = platform_utils.bin_path("ffmpeg")
+HAS_FFMPEG = FFMPEG is not None
 
 
 @pytest.fixture(autouse=True)
@@ -44,7 +47,7 @@ def write_audio(path: str, y: np.ndarray, sr: int = 16000, metadata: dict | None
     """Escribe y codifica con ffmpeg según la extensión."""
     raw = path + ".f32"
     y.astype(np.float32).tofile(raw)
-    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", raw]
+    cmd = [FFMPEG, "-v", "error", "-y", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", raw]
     for k, v in (metadata or {}).items():
         cmd += ["-metadata", f"{k}={v}"]
     ext = os.path.splitext(path)[1].lower()
@@ -65,7 +68,7 @@ _ENC = {}
 
 def _has_encoder(name):
     if name not in _ENC:
-        out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+        out = subprocess.run([FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
         _ENC[name] = f" {name} " in out
     return _ENC[name]
 

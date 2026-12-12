@@ -68,6 +68,44 @@ def selftest() -> dict:
         return {"qt": "OK", "formatos_reproductor": decs, "app": bool(app)}
 
     check("qt_y_reproductor", _qt)
+
+    def _playback():
+        """Informativo: carga y avanza cada formato en QMediaPlayer (sin sonido real)."""
+        import time
+
+        from PySide6.QtCore import QUrl
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance() or QApplication([])
+        out = {}
+        for ext in ("mp3", "flac", "wav", "m4a", "ogg"):
+            f = os.path.join(tmp, f"rep.{ext}")
+            extra = ["-c:a", "libvorbis"] if ext == "ogg" else []
+            r = subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=4", "-ac", "2",
+                                *extra, f], capture_output=True, **platform_utils.subprocess_kwargs())
+            if r.returncode != 0 and ext == "ogg":
+                subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=4", "-ac", "2",
+                                "-c:a", "vorbis", "-strict", "-2", f], **platform_utils.subprocess_kwargs())
+            p = QMediaPlayer()
+            a = QAudioOutput()
+            p.setAudioOutput(a)
+            errs = []
+            p.errorOccurred.connect(lambda e, m, errs=errs: errs.append(m))
+            p.setSource(QUrl.fromLocalFile(f))
+            p.play()
+            t0 = time.time()
+            while time.time() - t0 < 1.5:
+                app.processEvents()
+                time.sleep(0.01)
+            out[ext] = {"duracion_ms": p.duration(), "posicion_ms": p.position(), "errores": errs}
+            p.stop()
+        return out
+
+    try:
+        checks["reproduccion_info"] = {"ok": True, "detail": _playback(), "informativo": True}
+    except Exception as e:  # noqa: BLE001
+        checks["reproduccion_info"] = {"ok": True, "detail": f"no se pudo medir: {e}", "informativo": True}
     res["ok"] = all(c["ok"] for c in checks.values())
     return res
 

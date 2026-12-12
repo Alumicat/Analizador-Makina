@@ -156,6 +156,7 @@ class AnalysisRunner:
         ex = new_pool()
         restarts = 0
         queued: list[int] = []
+        suspects: list[int] = []
         submitted: set[int] = set()
         try:
             while True:
@@ -165,11 +166,16 @@ class AnalysisRunner:
                 broken = False
                 # llenar la tubería si no está en pausa
                 if not self._pause.is_set():
-                    if not queued:
-                        queued = [t for t in db.next_tasks(conn, "analyze", self.workers * 4, self.folder)
-                                  if t not in submitted]
-                    while queued and len(in_flight) < self.workers * 2:
-                        tid = queued.pop(0)
+                    # Tras una caída, los sospechosos se analizan de uno en uno
+                    if suspects:
+                        source, limit = suspects, (0 if in_flight else 1)
+                    else:
+                        if not queued:
+                            queued = [t for t in db.next_tasks(conn, "analyze", self.workers * 4, self.folder)
+                                      if t not in submitted]
+                        source, limit = queued, self.workers * 2
+                    while source and len(in_flight) < limit:
+                        tid = source.pop(0)
                         row = db.get_track(conn, tid)
                         if row is None or row["status"] == "not_found":
                             db.task_done(conn, tid, "analyze")
@@ -179,32 +185,29 @@ class AnalysisRunner:
                             fut = ex.submit(analysis.analyze_file, tid, row["path"], row["duration"],
                                             list(self.cfg.fragment_positions), float(self.cfg.fragment_seconds))
                         except BrokenProcessPool:
-                            queued.insert(0, tid)
+                            source.insert(0, tid)
                             submitted.discard(tid)
                             broken = True
                             break
-                        in_flight[fut] = (tid, row["path"])
+                        in_flight[fut] = (tid, row["path"], bool(suspects) or source is suspects)
                 if not in_flight and not broken:
                     if self._pause.is_set():
                         time.sleep(0.2)
                         continue
-                    break
+                    if not suspects:
+                        break
                 if in_flight:
                     finished, _ = wait(list(in_flight), timeout=0.3, return_when=FIRST_COMPLETED)
                 else:
                     finished = []
+                crashed: list[tuple[int, str, bool]] = []
                 for fut in finished:
-                    tid, path = in_flight.pop(fut)
+                    tid, path, solo = in_flight.pop(fut)
                     try:
                         res = fut.result()
                     except BrokenProcessPool:
-                        # Un proceso murió: no es culpa segura de este tema. Se reintenta
-                        # (y solo tras varios intentos se marca con error).
                         broken = True
-                        submitted.discard(tid)
-                        db.task_failed(conn, tid, "analyze", "El proceso de análisis se cerró", retry_in=0,
-                                       max_attempts=3)
-                        self._maybe_mark_error(conn, tid, path)
+                        crashed.append((tid, path, solo))
                         continue
                     except Exception as e:  # noqa: BLE001
                         res = {"track_id": tid, "error": f"{type(e).__name__}: {e}"}
@@ -214,16 +217,26 @@ class AnalysisRunner:
                         self.on_progress(self.done, self.total, path)
                 if broken:
                     restarts += 1
-                    log.warning("Pool de análisis roto; reiniciando (%d)", restarts)
-                    for fut, (tid, path) in list(in_flight.items()):
-                        submitted.discard(tid)
-                        db.task_failed(conn, tid, "analyze", "El proceso de análisis se cerró", retry_in=0,
-                                       max_attempts=3)
-                        self._maybe_mark_error(conn, tid, path)
+                    crashed += [(tid, path, solo) for tid, path, solo in in_flight.values()]
                     in_flight.clear()
+                    for tid, path, solo in crashed:
+                        submitted.discard(tid)
+                        if solo:
+                            # se estaba analizando solo: este tema es el que tumba el proceso
+                            self.errors += 1
+                            msg = "Este archivo hace que el análisis se cierre (¿archivo dañado?)"
+                            log.warning("%s: %s", msg, path)
+                            db.mark_status(conn, tid, "error", msg, commit=False)
+                            db.task_failed(conn, tid, "analyze", msg, retry_in=None)
+                            self.done += 1
+                            if self.on_progress:
+                                self.on_progress(self.done, self.total, path)
+                        elif tid not in suspects:
+                            suspects.append(tid)
                     queued.clear()
+                    log.warning("Pool de análisis roto; reiniciando (%d). Sospechosos: %d", restarts, len(suspects))
                     ex.shutdown(wait=False, cancel_futures=True)
-                    if restarts > 5:
+                    if restarts > 50:
                         reason = "error: los procesos de análisis se cierran una y otra vez"
                         break
                     ex = new_pool()
@@ -236,14 +249,6 @@ class AnalysisRunner:
         if self.on_finished:
             self.on_finished(reason)
         return reason
-
-    def _maybe_mark_error(self, conn, tid: int, path: str) -> None:
-        row = conn.execute("SELECT state, last_error FROM queue WHERE track_id=? AND task='analyze'",
-                           (tid,)).fetchone()
-        if row and row["state"] == "error":
-            self.errors += 1
-            log.warning("Tema descartado tras varios cierres del análisis: %s", path)
-            db.mark_status(conn, tid, "error", row["last_error"])
 
     def _store(self, conn, tid: int, path: str, res: dict, clf) -> None:
         if res.get("error"):
