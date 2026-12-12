@@ -30,7 +30,8 @@ def test_calibration_report_and_apply():
     assert any("orientativo" in w for w in rep.warnings)  # < 20 temas
     assert rep.bpm_mae is not None and rep.bpm_mae < 0.5
     assert rep.year_total == 12 and rep.year_match == 8 and rep.unidentified == 4
-    assert rep.proposed_classifier is not None and rep.loo_accuracy_after >= 0.75
+    assert rep.proposed_classifier is not None and rep.heldout_accuracy >= 0.75
+    assert rep.validation.n_folds >= 2 and len(rep.validation.tracks) == 12
     assert rep.proposed_bpm_min == 153 and rep.proposed_bpm_max == 200
     text = rep.as_text()
     assert "Temas de referencia usados: 12" in text

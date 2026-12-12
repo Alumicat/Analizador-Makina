@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import config as config_mod, db, library, scanner, vocal
+from . import validation, config as config_mod, db, library, scanner, vocal
 
 MIN_REFS = 10
 RECOMMENDED_REFS = 20
@@ -70,8 +70,9 @@ class Report:
     # propuestas
     proposed_classifier: vocal.VocalClassifier | None = None
     proposed_threshold: float | None = None
-    loo_accuracy_before: float | None = None
-    loo_accuracy_after: float | None = None
+    current_accuracy: float | None = None      # modelo actual sobre las referencias
+    heldout_accuracy: float | None = None      # reentrenado, solo temas apartados
+    validation: object | None = None           # validation.ValidationResult
     proposed_bpm_min: float | None = None
     proposed_bpm_max: float | None = None
     warnings: list[str] = field(default_factory=list)
@@ -105,24 +106,9 @@ class Report:
 
 def _ref_rows(conn):
     return conn.execute(
-        """SELECT t.*, a.bpm_raw, a.vocal_features, a.embedding, i.year AS ident_year, i.confidence AS ident_conf
+        """SELECT t.*, a.bpm_raw, a.vocal_features, a.embedding, a.fingerprint, i.year AS ident_year, i.confidence AS ident_conf
            FROM tracks t LEFT JOIN analysis a ON a.track_id=t.id LEFT JOIN ident i ON i.track_id=t.id
            WHERE t.is_reference=1 AND t.status != 'not_found'""").fetchall()
-
-
-def loo_probs(start: vocal.VocalClassifier, inputs: list[dict], labels: list[int]) -> list[float]:
-    """Probabilidades "dejando uno fuera": cada tema se predice con un modelo
-    entrenado sin él. Es la medida honesta con tan pocos temas."""
-    out = []
-    for i in range(len(inputs)):
-        tr_f = inputs[:i] + inputs[i + 1:]
-        tr_l = labels[:i] + labels[i + 1:]
-        if len(set(tr_l)) < 2:
-            out.append(start.predict_proba(inputs[i]) or 0.5)
-            continue
-        m = start.trained(tr_f, tr_l)
-        out.append(m.predict_proba(inputs[i]))
-    return out
 
 
 def _balanced_acc(probs, labels, t) -> float:
@@ -137,7 +123,7 @@ def compute(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None = No
     start = clf or vocal.empty_classifier()
     rows = _ref_rows(conn)
     rep = Report(n_refs=len(rows))
-    feats, labels = [], []
+    feats, labels, items = [], [], []
     bpm_err = []
     verified_bpms = []
     for r in rows:
@@ -158,6 +144,7 @@ def compute(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None = No
                 rep.melodic_ok += int(pred == 0)
             feats.append(f)
             labels.append(truth)
+            items.append(dict(r))
         # BPM
         if "bpm" in ver and r["bpm"]:
             verified_bpms.append(float(r["bpm"]))
@@ -189,16 +176,24 @@ def compute(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None = No
     else:
         if clf is not None:
             before = [clf.predict_proba(f) for f in feats]
-            rep.loo_accuracy_before = _balanced_acc(before, labels, cfg.vocal_threshold)
-        probs = loo_probs(start, feats, labels)
-        t, acc = vocal.best_threshold(probs, labels)
-        rep.loo_accuracy_after = acc
+            rep.current_accuracy = _balanced_acc(before, labels, cfg.vocal_threshold)
+        groups = validation.duplicate_groups(items)
+        val = validation.validate(start, feats, labels, groups, k_outer=10, k_inner=3)
+        rep.validation = val
+        if val.error:
+            rep.warnings.append(val.error + " No se propone reentrenar.")
+            return _bpm_proposal(rep, verified_bpms)
+        rep.heldout_accuracy = val.balanced
+        t = validation.final_threshold(start, feats, labels, groups, k_inner=5)
         rep.proposed_threshold = t
         new = start.trained(feats, labels)
         new.threshold = t
         new.description = f"Calibrado con {len(labels)} temas de referencia"
         rep.proposed_classifier = new
+    return _bpm_proposal(rep, verified_bpms)
 
+
+def _bpm_proposal(rep: Report, verified_bpms: list[float]) -> Report:
     if len(verified_bpms) >= 3:
         lo = math.floor(min(verified_bpms) * (1 - BPM_MARGIN))
         hi = math.ceil(max(verified_bpms) * (1 + BPM_MARGIN))

@@ -440,11 +440,17 @@ class CalibrationDialog(QDialog):
         self.chk_model.setVisible(False)
         self.chk_bpm.setVisible(False)
         if rep.proposed_classifier is not None:
-            before = "sin modelo entrenado" if rep.loo_accuracy_before is None else f"{rep.loo_accuracy_before*100:.0f} %"
-            lines.append(f"• Reentrenar el detector de melodía/vocal con tus {rep.type_total} temas. Acierto actual: "
-                         f"{before}; acierto estimado tras reentrenar (dejando cada tema fuera): "
-                         f"{rep.loo_accuracy_after*100:.0f} %. Umbral propuesto: {rep.proposed_threshold:.2f} "
-                         f"(actual {self.cfg.vocal_threshold:.2f}).")
+            before = ("sin modelo entrenado" if rep.current_accuracy is None
+                      else f"{rep.current_accuracy*100:.0f} % (si ya calibraste con estos temas, el modelo actual"
+                           " los ha visto y esta cifra es optimista)")
+            v = rep.validation
+            (mo, mn), (vo, vn) = v.melodic, v.vocal
+            lines.append(f"• Reentrenar el detector de melodía/vocal con tus {rep.type_total} temas.")
+            lines.append(f"   Acierto del modelo actual: {before}.")
+            lines.append(f"   Acierto estimado tras reentrenar, medido SOLO con temas que el modelo no vio "
+                         f"(temas enteros y duplicados agrupados, {v.n_folds} particiones): melodía {mo}/{mn}, "
+                         f"vocal {vo}/{vn}, equilibrado {rep.heldout_accuracy*100:.0f} %.")
+            lines.append(f"   Umbral propuesto: {rep.proposed_threshold:.2f} (actual {self.cfg.vocal_threshold:.2f}).")
             self.chk_model.setText(f"Aplicar el detector reentrenado y el umbral {rep.proposed_threshold:.2f}")
             self.chk_model.setChecked(False)
             self.chk_model.setVisible(True)

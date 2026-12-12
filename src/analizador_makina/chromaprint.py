@@ -109,3 +109,24 @@ def similarity(a: np.ndarray, b: np.ndarray, max_offset: int = 80) -> float:
         bits = np.unpackbits(diff.view(np.uint8)).sum()
         best = max(best, 1.0 - bits / (32.0 * n))
     return float(best)
+
+
+def match_scores(a: np.ndarray, b: np.ndarray, max_offset: int = 80) -> tuple[float, float]:
+    """(parecido de bits, fracción de valores idénticos) en el mejor alineamiento.
+
+    El parecido de bits solo puede dar alto en temas distintos pero muy
+    parecidos (sintetizadores simples); la fracción de valores de 32 bits
+    exactamente iguales solo es alta cuando es la misma grabación.
+    """
+    if len(a) == 0 or len(b) == 0:
+        return 0.0, 0.0
+    best_bits, best_eq = 0.0, 0.0
+    for off in range(-max_offset, max_offset + 1):
+        x, y = (a[off:], b) if off >= 0 else (a, b[-off:])
+        n = min(len(x), len(y))
+        if n < 50:
+            continue
+        diff = np.bitwise_xor(x[:n], y[:n])
+        best_bits = max(best_bits, 1.0 - np.unpackbits(diff.view(np.uint8)).sum() / (32.0 * n))
+        best_eq = max(best_eq, float(np.mean(diff == 0)))
+    return float(best_bits), best_eq

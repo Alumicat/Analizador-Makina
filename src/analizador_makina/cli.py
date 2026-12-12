@@ -24,7 +24,7 @@ import time
 
 import numpy as np
 
-from . import config as config_mod, db, library, scanner, vocal
+from . import config as config_mod, db, library, scanner, validation, vocal
 
 
 def _label_tracks(conn, folder: str, label: str) -> int:
@@ -40,56 +40,39 @@ def _label_tracks(conn, folder: str, label: str) -> int:
 def _labeled(conn):
     out = []
     for r in conn.execute(
-            """SELECT t.id, t.path, t.filename, a.vocal_features, a.embedding, a.bpm_raw, a.seconds, m.value AS label
+            """SELECT t.id, t.path, t.filename, t.identity, t.artist, t.title, a.fingerprint,
+                      a.vocal_features, a.embedding, a.bpm_raw, a.seconds, m.value AS label
                FROM tracks t JOIN analysis a ON a.track_id=t.id
                JOIN meta m ON m.key = 'label:' || t.id"""):
         out.append(r)
     return out
 
 
-def _folds(labels: list[int], k: int, seed: int = 0) -> list[list[int]]:
-    rng = np.random.default_rng(seed)
-    folds: list[list[int]] = [[] for _ in range(k)]
-    for cls in (0, 1):
-        idx = [i for i, y in enumerate(labels) if y == cls]
-        rng.shuffle(idx)
-        for j, i in enumerate(idx):
-            folds[j % k].append(i)
-    return folds
+def _groups(rows) -> list[int]:
+    return validation.duplicate_groups([dict(r) for r in rows])
 
 
-def _cv_probs(make_and_train, X: list, y: list[int], k: int = 5) -> list[float]:
-    probs = [0.0] * len(y)
-    for fold in _folds(y, k):
-        train = [i for i in range(len(y)) if i not in set(fold)]
-        model = make_and_train([X[i] for i in train], [y[i] for i in train])
-        for i in fold:
-            probs[i] = model.predict_proba(X[i])
-    return probs
-
-
-def _acc(probs, y, t):
-    p = np.array(probs) >= t
-    y = np.array(y)
-    mel = float(np.mean(~p[y == 0])) if (y == 0).any() else float("nan")
-    voc = float(np.mean(p[y == 1])) if (y == 1).any() else float("nan")
-    return mel, voc
+def _rules_result(probs, y, groups) -> validation.ValidationResult:
+    """Candidato A no se entrena: se mide sobre todos los temas con umbral fijo 0,5."""
+    res = validation.ValidationResult(n_folds=0, n_groups=len(set(groups)), thresholds=[0.5])
+    res.tracks = [validation.TrackResult(i, y[i], float(p if p is not None else 0.0), 0.5, -1, groups[i])
+                  for i, p in enumerate(probs)]
+    return res
 
 
 def evaluate_candidates(conn) -> list[dict]:
-    rows = _labeled(conn)
+    rows = [r for r in _labeled(conn) if r["embedding"] is not None]
     y = [1 if r["label"] == "vocal" else 0 for r in rows]
     inputs = [library.track_inputs_from_row(r) for r in rows]
     results = []
     if len(set(y)) < 2 or min(sum(y), len(y) - sum(y)) < 3:
         print("Hacen falta al menos 3 temas de cada tipo analizados.")
         return results
-    k = min(5, min(sum(y), len(y) - sum(y)))
-
-    # A) reglas sobre clases de voz de YAMNet, sin entrenar
+    groups = _groups(rows)
     rules = vocal.rules_classifier()
     pa = [rules.predict_proba(i) for i in inputs]
-    results.append({"nombre": "A. Clases de voz YAMNet + reglas (sin entrenar), umbral 0,50", "probs": pa, "t": 0.5})
+    results.append({"nombre": "A. Clases de voz YAMNet + reglas (sin entrenar), umbral 0,50",
+                    "val": _rules_result(pa, y, groups)})
     candidates = [
         ("B", "Clases de voz YAMNet + logística (9 valores)", vocal.FEATURE_NAMES, 1.0),
         ("C", "Embeddings YAMNet + logística (1024 valores)", vocal.EMB_NAMES, 50.0),
@@ -97,26 +80,35 @@ def evaluate_candidates(conn) -> list[dict]:
     ]
     for code, name, feats, l2 in candidates:
         start = vocal.empty_classifier(feats, l2=l2)
-        probs = _cv_probs(lambda X, Y, s=start: s.trained(X, Y), inputs, y, k)
-        t, _ = vocal.best_threshold(probs, y)
-        results.append({"nombre": f"{code}. {name}, CV {k}, umbral {t:.2f}", "probs": probs, "t": t,
-                        "features": feats, "l2": l2})
+        val = validation.validate(start, inputs, y, groups)
+        results.append({"nombre": f"{code}. {name}", "val": val, "features": feats, "l2": l2})
     for r in results:
-        r["melodia"], r["vocal"] = _acc(r["probs"], y, r["t"])
+        r["rows"] = rows
     return results
 
 
+def _score(r):
+    b = r["val"].balanced
+    return -1 if b is None else b
+
+
 def print_candidates(results):
-    print("\n=== Detección melodía / vocal ===")
-    print(f"{'Candidato':70s} {'Melodía':>8s} {'Vocal':>8s} {'Media':>8s}")
+    print("\n=== Detección melodía / vocal (acierto solo en temas que el modelo NO vio) ===")
+    print(f"{'Candidato':55s} {'Melodía':>12s} {'Vocal':>12s} {'Equilibrado':>12s}")
     for r in results:
-        m = (r["melodia"] + r["vocal"]) / 2
-        print(f"{r['nombre']:70s} {r['melodia']*100:7.1f}% {r['vocal']*100:7.1f}% {m*100:7.1f}%")
-    if results:
-        best = max(results, key=lambda r: r["melodia"] + r["vocal"])
-        m = (best["melodia"] + best["vocal"]) / 2
-        print(f"\nMejor: {best['nombre']} ({m*100:.1f} %)")
-        if m < 0.85:
+        v = r["val"]
+        if v.error:
+            print(f"{r['nombre']:55s} {v.error}")
+            continue
+        (mo, mn), (vo, vn) = v.melodic, v.vocal
+        print(f"{r['nombre']:55s} {mo:4d}/{mn:<4d}{100*mo/max(mn,1):3.0f}% {vo:4d}/{vn:<4d}{100*vo/max(vn,1):3.0f}%"
+              f" {100*(v.balanced or 0):11.1f}%")
+    ok = [r for r in results if not r["val"].error]
+    if ok:
+        best = max(ok, key=_score)
+        print(f"\nMejor: {best['nombre']}")
+        print(best["val"].summary())
+        if (best["val"].balanced or 0) < 0.85:
             print("⚠ Por debajo del 85 % orientativo. Antes de seguir: revisar los fallos (pueden ser"
                   " errores de etiquetado) y probar más fragmentos, otro umbral u otro modelo.")
 
@@ -138,17 +130,22 @@ def print_bpm_and_time(conn, cfg):
 
 
 def write_csv(conn, path, results):
-    rows = _labeled(conn)
-    best = max(results, key=lambda r: r["melodia"] + r["vocal"]) if results else None
+    ok = [r for r in results if not r["val"].error]
+    if not ok:
+        return
+    best = max(ok, key=_score)
+    rows = best["rows"]
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh, delimiter=";")
-        w.writerow(["archivo", "etiqueta", "prob_vocal", "prediccion", "acierto", "bpm_raw", "segundos"])
-        for i, r in enumerate(rows):
-            p = best["probs"][i] if best else None
-            pred = ("vocal" if p >= best["t"] else "melodia") if best else ""
-            w.writerow([r["path"], r["label"], f"{p:.3f}" if p is not None else "", pred,
-                        "sí" if pred == r["label"] else "NO", r["bpm_raw"], f"{r['seconds']:.1f}"])
-    print(f"\nDetalle por tema en {path} (los fallos marcados con NO, para revisarlos)")
+        w.writerow(["archivo", "etiqueta", "prob_vocal", "umbral", "prediccion", "acierto",
+                    "particion", "grupo_duplicados", "bpm_raw", "segundos"])
+        for t in best["val"].tracks:
+            r = rows[t.index]
+            pred = "vocal" if t.pred else "melodia"
+            w.writerow([r["path"], r["label"], f"{t.prob:.3f}", f"{t.threshold:.2f}", pred,
+                        "sí" if t.ok else "NO", t.fold + 1, t.group, r["bpm_raw"],
+                        f"{r['seconds']:.1f}" if r["seconds"] else ""])
+    print(f"\nDetalle por tema en {path} (cada fila es un tema apartado; fallos marcados con NO)")
 
 
 def cmd_prototipo(args):
@@ -175,19 +172,26 @@ def cmd_prototipo(args):
 
 def cmd_entrenar(args):
     conn = db.connect(args.db)
-    rows = _labeled(conn)
+    rows = [r for r in _labeled(conn) if r["embedding"] is not None]
     y = [1 if r["label"] == "vocal" else 0 for r in rows]
     inputs = [library.track_inputs_from_row(r) for r in rows]
     feats = {"clases": vocal.FEATURE_NAMES, "embeddings": vocal.EMB_NAMES, "todo": vocal.ALL_FEATURES}[args.entradas]
     l2 = 1.0 if args.entradas == "clases" else 50.0
     start = vocal.empty_classifier(feats, l2=l2)
-    probs = _cv_probs(lambda X, Y: start.trained(X, Y), inputs, y, min(5, min(sum(y), len(y) - sum(y))))
-    t, acc = vocal.best_threshold(probs, y)
+    groups = _groups(rows)
+    val = validation.validate(start, inputs, y, groups)
+    print(val.summary())
+    if val.error:
+        return 1
+    t = validation.final_threshold(start, inputs, y, groups)
     clf = start.trained(inputs, y)
     clf.threshold = t
-    clf.description = f"Base entrenado con {len(y)} temas ({sum(y)} vocales); exactitud CV {acc*100:.1f} %"
+    (mo, mn), (vo, vn) = val.melodic, val.vocal
+    clf.description = (f"Base entrenado con {len(y)} temas ({sum(y)} vocales). Validación por temas enteros: "
+                       f"melodía {mo}/{mn}, vocal {vo}/{vn}")
     clf.save(args.salida)
     print(clf.description, "->", args.salida)
+    return 0
 
 
 def cmd_identificar(args):
