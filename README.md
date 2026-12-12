@@ -34,7 +34,8 @@ pregunta a quien te la pasó.
 
 1. Pulsa **Añadir carpeta** y elige una carpeta con música (se mira también dentro de sus subcarpetas).
 2. Pulsa **Analizar esta carpeta**. Verás el progreso abajo a la izquierda.
-3. Opcional pero recomendado: configura el **token de Discogs** (ver más abajo) para encontrar más años.
+3. Se abre el asistente **Conectar Discogs** (ver más abajo). Es opcional: con **Más tarde** lo saltas y
+   la app funciona igual; lo tienes siempre en **Herramientas → Conectar Discogs** y en **Ajustes**.
 4. Recomendado: **Herramientas → Calibración** con 10-20 temas tuyos para que el detector de melodía/vocal
    aprenda tu criterio.
 
@@ -56,7 +57,7 @@ pregunta a quien te la pasó.
 | 📁 | Abre el Explorador con el archivo seleccionado. |
 | Escuchada | Casilla de un clic. Con varias filas seleccionadas, marca o desmarca todas. Se marca sola tras 15 s sonando (configurable). |
 | Artista, Título | De la etiqueta o del nombre del archivo. Doble clic para corregir. |
-| Año | Doble clic para corregir. En el panel de detalle ves las candidatas online y eliges una con un clic. |
+| Año | Doble clic para corregir. En el panel de detalle ves las candidatas online (la mejor arriba, con ★) y aceptas con un clic. |
 | Tipo | Melodía o Vocal. Un clic lo cambia. |
 | BPM, Tono | Del análisis. Doble clic para corregir (el tono acepta `8A`, `Am`, `La menor`…). |
 | Comentario | Texto libre. Doble clic en la tabla o en el panel de detalle. |
@@ -71,25 +72,43 @@ pregunta a quien te la pasó.
   carpeta nueva y la analizas, se recupera solo (escuchada, comentarios y correcciones incluidos).
 - Quitar una carpeta de la lista **no borra** sus datos ni toca sus archivos.
 
-### 6. Token de Discogs (opcional)
+**Revisar años** (Herramientas → Revisar años): lista los temas cuyo año no se pudo confirmar solo, con su
+**mejor candidata** (la de más confianza; si varias empatan, la edición más antigua) y su porcentaje de
+confianza. Botón **Aceptar** en cada fila para aceptarla con un clic, o marca varios y pulsa **Aceptar la
+mejor en los marcados** para hacerlo en bloque. También con clic derecho en la tabla sobre varios temas
+→ **Aceptar la mejor candidata de año**. Lo aceptado queda como año **manual**: nada lo vuelve a cambiar.
+Doble clic en una fila para ver el tema y todas sus candidatas.
 
-Con el token, la app encuentra el año de muchos más temas de makina y hardcore. Sin él funciona igual.
-En **Ajustes** (o en la pantalla de bienvenida) pulsa **"¿Cómo consigo el token de Discogs?"**:
+### 6. Conectar Discogs (opcional)
 
-1. Entra en discogs.com e inicia sesión. Si no tienes cuenta, crea una gratuita con "Registrarse" y confirma el correo.
-2. Con la sesión iniciada, pulsa **"Abrir página de Discogs"**. Si no se abre, ve a
-   https://www.discogs.com/settings/developers, o entra en tu perfil → *Settings* → pestaña *Developers*.
+Con Discogs la app encuentra el año de muchos más temas de makina y hardcore. **Sin Discogs funciona
+igual**, solo identifica menos años. Se usa **tu token personal** de Discogs (no hay ninguna clave de la
+aplicación ni inicio de sesión con contraseña dentro de la app).
+
+El asistente **Conectar Discogs** se abre en el primer arranque y desde **Herramientas → Conectar Discogs**
+o **Ajustes → Discogs**:
+
+1. Pulsa **"Abrir Discogs"** e **inicia sesión** (si no tienes cuenta, crea una gratuita).
+2. Ve a **Settings → Developers** (el botón abre directamente https://www.discogs.com/settings/developers).
 3. Pulsa **"Generate new token"**.
-4. Aparece una cadena larga de letras y números: es tu token. Selecciónala entera y cópiala con **Ctrl+C**.
-5. Vuelve a la app, pégalo en **"Token de Discogs"** con **Ctrl+V** y pulsa **"Probar token"**.
-6. Si aparece el aviso verde, pulsa **"Guardar"**. No tendrás que repetirlo.
+4. **Copia el token** (selecciónalo entero y Ctrl+C). No hace falta pegarlo: mientras el asistente está
+   abierto, la app lo detecta en el portapapeles y lo comprueba al momento. También puedes pegarlo en el
+   campo y pulsar **Comprobar**.
+5. Si es correcto verás **"Conectado como <tu usuario>"**. Ya está guardado; pulsa **Listo**.
 
-- **El token es personal: no se lo des a nadie.** Para anularlo, vuelve a esa página y genera uno nuevo.
+- **"Más tarde"** cierra el asistente sin conectar; no vuelve a abrirse solo.
+- El token se guarda cifrado en el **Administrador de credenciales de Windows** de tu usuario (nombre
+  `AnalizadorMakina/discogs_token`), **no** en un archivo de texto. Solo se envía a Discogs.
+- La app solo vigila el portapapeles **mientras el asistente está abierto**, y no guarda lo que lee salvo el
+  token que Discogs acepta.
+- En cada arranque, la app comprueba en segundo plano que el token sigue funcionando. Si Discogs lo rechaza
+  (por ejemplo, porque generaste otro), aparece un aviso con el botón **Reconectar**. Sin conexión no se
+  borra nada: se vuelve a comprobar en el siguiente arranque.
+- Al conectar, los temas **Sin identificar** y **Revisar** se vuelven a buscar, ahora también en Discogs.
+- **El token es personal: no se lo des a nadie.** Para anularlo, genera uno nuevo en esa página de Discogs;
+  para quitarlo de este PC, **Desconectar** en el asistente.
 - Discogs limita las consultas a unas **60 por minuto**: con miles de temas la búsqueda puede tardar **más
   de una hora**. Es normal y puede quedarse en segundo plano.
-
-> Pendiente de comprobar: no se ha podido verificar todavía que la página y el texto del botón de Discogs
-> sigan exactamente así. Si ves algo distinto, avisa para actualizar el tutorial.
 
 ### 7. Calibración (Herramientas → Calibración)
 
@@ -101,6 +120,11 @@ En **Ajustes** (o en la pantalla de bienvenida) pulsa **"¿Cómo consigo el toke
    coinciden con lo identificado y cuántos quedaron sin identificar.
 4. Propone **reentrenar el detector de melodía/vocal** con tus temas (con su umbral) y un **rango de BPM**.
    Tú decides si aplicarlo; **Volver a valores por defecto** lo deshace.
+
+El acierto que se propone tras reentrenar se mide **solo con temas que el modelo no vio**: cada tema se
+predice con un modelo entrenado sin él (y sin sus copias: mismo contenido, misma huella acústica o mismo
+artista y título), y el umbral se elige sin mirar ese tema. Por eso es una estimación honesta, aunque con
+pocos temas varía mucho.
 
 Lo que la calibración **no** hace: no mejora la identificación del año. Con menos de 20 temas el resultado
 es orientativo. Los ajustes son solo tuyos (se guardan en tu carpeta de datos).
@@ -119,7 +143,7 @@ mensaje a quien te pasó la app. Los datos de la app están en `%APPDATA%\Analiz
 ### 10. Privacidad
 
 Nada sale de tu PC salvo las consultas para buscar el año: **AcoustID** (huella acústica del tema),
-**MusicBrainz** (artista y título) y **Discogs** (artista y título, solo si pones token). Sin telemetría.
+**MusicBrainz** (artista y título) y **Discogs** (artista y título, solo si lo conectas). Sin telemetría.
 
 ---
 
@@ -131,8 +155,8 @@ Nada sale de tu PC salvo las consultas para buscar el año: **AcoustID** (huella
   base con temas reales, o el usuario calibre, el **Tipo queda "Sin clasificar"** en lugar de inventarse.
   Incluso entrenado habrá errores en la frontera: voces muy cortas pero repetidas, vocoder o voces
   robóticas, temas con voz solo en el break, screeches del hardcore.
-- **Año**: mucha makina de los 90 salió solo en vinilo y no está en AcoustID ni en MusicBrainz; sin token de
-  Discogs se identificarán bastantes menos temas, y con token, muchos quedarán en **Revisar** porque Discogs
+- **Año**: mucha makina de los 90 salió solo en vinilo y no está en AcoustID ni en MusicBrainz; sin
+  Discogs se identificarán bastantes menos temas, y con Discogs, muchos quedarán en **Revisar** porque Discogs
   casi nunca tiene la duración de las pistas de vinilo (sin duración no se acepta solo). El año de la
   etiqueta puede ser el del recopilatorio o el del ripeo: se respeta, pero si online aparece una edición más
   antigua se muestra un aviso ⚠.
@@ -155,7 +179,11 @@ Nada sale de tu PC salvo las consultas para buscar el año: **AcoustID** (huella
 src/analizador_makina/   código (core sin Qt + gui/ con PySide6)
   platform_utils.py      todo lo específico de Windows (Explorador, %APPDATA%, prioridad, consolas)
   db.py                  SQLite: origen de cada dato, "lo manual manda", cola reanudable, caché online
-  tags.py                etiquetas (solo lectura: el archivo se abre en 'rb')
+  tags.py                etiquetas con tinytag (solo lectura: el archivo se abre en 'rb')
+  credentials.py         Administrador de credenciales de Windows (token de Discogs)
+  discogs_account.py     token personal: guardar, migrar, validar, estado
+  review.py              mejor candidata de año y aceptación en bloque
+  validation.py          validación del detector por temas enteros (duplicados agrupados, umbral anidado)
   identity.py            identidad por contenido (hash del audio sin etiquetas + tamaño)
   tempo.py, musical_key.py, vocal.py, analysis.py   análisis de audio por fragmentos
   online/                AcoustID, MusicBrainz, Discogs, límites, reintentos, identificación
@@ -176,7 +204,9 @@ RUN_ONLINE=1 ACOUSTID_API_KEY=... python -m pytest -m online   # consultas reale
 Incluyen: **solo lectura** (SHA-256 y fecha de modificación idénticos tras un análisis completo),
 extracción de artista/título, plegado de BPM, identidad tras mover/reetiquetar, "lo manual manda",
 identificación con respuestas simuladas, caída de un proceso de análisis, pausa/cancelación/reanudación,
-calibración e interfaz sin pantalla.
+calibración, validación por temas enteros sin fugas entre duplicados, panel Revisar (uno y en bloque),
+asistente de Discogs (portapapeles, validación, revalidación, migración del token) e interfaz sin pantalla.
+En Windows se prueba además el Administrador de credenciales real.
 
 ### Compilación
 
@@ -196,6 +226,23 @@ python -m analizador_makina.cli bpm --referencia bpm_conocidos.csv      # "archi
 python -m analizador_makina.cli identificar [--discogs TOKEN]           # % identificados
 ```
 
-`prototipo` compara cuatro candidatos de detección de voz con validación cruzada (reglas sobre clases
-YAMNet; logística sobre clases; logística sobre embeddings; ambos), muestra el acierto de melodía y vocal,
-la distribución de BPM y el tiempo por tema, y guarda un CSV con los fallos para revisarlos.
+`prototipo` compara cuatro candidatos de detección de voz (reglas sobre clases YAMNet; logística sobre
+clases; logística sobre embeddings; ambos), muestra el acierto de melodía y vocal, la distribución de BPM y
+el tiempo por tema, y guarda un CSV por tema con los fallos para revisarlos.
+
+Cómo se mide el acierto (validación por **temas enteros**):
+- El modelo usa un único vector por tema (media de sus fragmentos), así que **nunca** hay fragmentos de un
+  mismo tema en entrenamiento y en prueba.
+- Además se agrupan los duplicados (misma identidad de contenido, huella acústica casi idéntica o mismo
+  artista y título normalizados) y cada grupo va entero a un lado.
+- Validación cruzada anidada: el umbral de cada partición se elige con una validación interna que solo usa
+  sus temas de entrenamiento.
+- El acierto informado sale **solo** de los temas apartados; el CSV indica la partición y el grupo de cada uno.
+
+`identificar --discogs TOKEN` usa ese token solo en esa ejecución (no se guarda); sin `--discogs`, usa el
+conectado en la app.
+
+## Licencia
+
+Analizador Makina se distribuye con licencia **MIT** (archivo `LICENSE`). Los componentes de terceros
+(YAMNet, FFmpeg, fpcalc, Qt/PySide6, tinytag y demás) mantienen las suyas: ver `THIRD_PARTY.md`.

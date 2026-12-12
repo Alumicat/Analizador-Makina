@@ -67,4 +67,4 @@ Todas las licencias anteriores son compatibles con distribuir Analizador Makina 
 |---|---|---|
 | AcoustID (api.acoustid.org) | huella acústica y duración | Servicio gratuito para uso no comercial; clave de aplicación propia. |
 | MusicBrainz (musicbrainz.org) | artista y título | Datos principales CC0. Máx. 1 petición/s con User-Agent identificativo. |
-| Discogs (api.discogs.com) | artista y título, con el token del usuario | Condiciones de la API de Discogs; ~60 peticiones/min autenticado. |
+| Discogs (api.discogs.com) | artista y título, con el token personal del usuario (sin clave de aplicación embebida ni OAuth) | Condiciones de la API de Discogs; ~60 peticiones/min autenticado. |
