@@ -16,31 +16,47 @@ def test_features_phrase_vs_shout():
     shout[20] = 0.9               # un grito suelto
     fv = vocal.voice_features([{"speech": zeros, "sing": phrase, "rap": zeros}])
     fm = vocal.voice_features([{"speech": shout, "sing": zeros, "rap": zeros}])
-    clf = vocal.default_classifier()
     assert fv["longest_run"] > fm["longest_run"]
-    assert clf.predict_proba(fv) > 0.5 > clf.predict_proba(fm)
+    rules = vocal.rules_classifier()
+    assert rules.predict_proba({"feats": fv}) > 0.5 > rules.predict_proba({"feats": fm})
+
+
+def _synthetic_inputs(n=30, seed=0):
+    rng = np.random.default_rng(seed)
+    direction = rng.standard_normal(vocal.EMB_DIM)
+    inputs, labels = [], []
+    for i in range(n):
+        v = i % 2
+        emb = rng.standard_normal(vocal.EMB_DIM) * 0.5 + (1.0 if v else -1.0) * direction * 0.3
+        inputs.append(vocal.track_inputs({k: 0.0 for k in vocal.FEATURE_NAMES}, emb))
+        labels.append(v)
+    return inputs, labels
 
 
 def test_training_learns_and_threshold():
-    rng = np.random.default_rng(0)
-    feats, labels = [], []
-    for i in range(30):
-        v = i % 2
-        f = {k: float(rng.uniform(0, 0.2)) for k in vocal.FEATURE_NAMES}
-        if v:
-            f["sing"] = float(rng.uniform(0.3, 0.6))  # en estos datos la señal está en 'sing'
-        feats.append(f)
-        labels.append(v)
-    base = vocal.default_classifier()
-    new = base.trained(feats, labels)
-    probs = [new.predict_proba(f) for f in feats]
+    inputs, labels = _synthetic_inputs()
+    new = vocal.empty_classifier().trained(inputs, labels)
+    test_in, test_lab = _synthetic_inputs(seed=1)
+    # misma "dirección vocal" no está garantizada entre semillas: probamos con los datos de entreno
+    probs = [new.predict_proba(i) for i in inputs]
     t, acc = vocal.best_threshold(probs, labels)
     assert acc >= 0.9
     assert new.trained_on == 30
 
 
+def test_prediction_needs_embedding():
+    clf = vocal.empty_classifier().trained(*_synthetic_inputs())
+    assert clf.predict_proba({"feats": {}, "emb": None}) is None
+
+
+def test_untrained_means_no_type(tmp_path):
+    from analizador_makina import library
+
+    assert library.load_classifier() is None  # sin modelo base todavía
+
+
 def test_classifier_roundtrip(tmp_path):
-    clf = vocal.default_classifier()
+    clf = vocal.empty_classifier().trained(*_synthetic_inputs())
     p = tmp_path / "m.json"
     clf.save(str(p))
     assert vocal.VocalClassifier.load(str(p)) == clf

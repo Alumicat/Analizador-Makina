@@ -55,13 +55,17 @@ def analyze_file(track_id: int, path: str, duration: float | None, positions: li
         bpm_raw, bpm_conf = tempo.estimate_tempo(segs, SR)
         key, key_conf = musical_key.estimate_key(segs, SR)
         yn = get_yamnet()
-        frag_voice = []
+        frag_voice, embs = [], []
         for y in segs:
-            scores, _ = yn.run(y)
+            scores, emb = yn.run(y)
             frag_voice.append(yn.voice_tracks(scores))
+            if len(emb):
+                embs.append(emb)
         feats = vocal.voice_features(frag_voice)
+        emb_mean = np.concatenate(embs).mean(axis=0) if embs else None
         out.update(bpm_raw=bpm_raw, bpm_confidence=bpm_conf, key=key, key_confidence=key_conf,
-                   vocal_features=feats, duration=duration)
+                   vocal_features=feats, duration=duration,
+                   embedding=emb_mean.astype(np.float32) if emb_mean is not None else None)
         if want_fingerprint:
             try:
                 fp, fp_dur = chromaprint.fpcalc(path)

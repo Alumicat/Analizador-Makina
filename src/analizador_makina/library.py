@@ -30,22 +30,28 @@ def base_model_path() -> str:
     return platform_utils.resource_path("models", "vocal_base.json")
 
 
-def load_classifier() -> vocal.VocalClassifier:
-    """Modelo del usuario (calibración) > modelo base incluido > reglas iniciales."""
+def load_classifier() -> vocal.VocalClassifier | None:
+    """Modelo del usuario (calibración) > modelo base incluido > ninguno.
+
+    Sin modelo entrenado no se clasifica melodía/vocal: el tipo queda vacío y la
+    interfaz pide calibrar. Unas reglas sin entrenar darían resultados engañosos.
+    """
     for p in (user_model_path(), base_model_path()):
         if os.path.exists(p):
             try:
-                return vocal.VocalClassifier.load(p)
+                clf = vocal.VocalClassifier.load(p)
+                if clf.trained_on > 0:
+                    return clf
             except (OSError, ValueError, TypeError) as e:
                 log.warning("Modelo de voz dañado (%s): %s", p, e)
-    return vocal.default_classifier()
+    return None
 
 
 def apply_analysis(conn, track_id: int, res: dict, cfg: config_mod.Config,
-                   clf: vocal.VocalClassifier, commit: bool = True) -> None:
+                   clf: vocal.VocalClassifier | None, commit: bool = True) -> None:
     """Guarda el análisis y actualiza BPM, tono y tipo, salvo los manuales."""
-    feats = res.get("vocal_features") or {}
-    prob = clf.predict_proba(feats) if feats else None
+    inp = vocal.track_inputs(res.get("vocal_features"), res.get("embedding"))
+    prob = clf.predict_proba(inp) if clf is not None else None
     res["vocal_prob"] = prob
     db.save_analysis(conn, track_id, res, commit=False)
     bpm = analysis_bpm(res.get("bpm_raw"), cfg)
@@ -68,12 +74,15 @@ def analysis_bpm(bpm_raw, cfg) -> float | None:
     return fold_bpm(bpm_raw, cfg.bpm_min, cfg.bpm_max)
 
 
-def recompute_from_analysis(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier) -> int:
+def track_inputs_from_row(r) -> dict:
+    return vocal.track_inputs(json.loads(r["vocal_features"] or "{}"), db.emb_from_blob(r["embedding"]))
+
+
+def recompute_from_analysis(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None) -> int:
     """Tras cambiar umbral, rango de BPM o modelo: recalcula sin volver a analizar."""
     n = 0
-    for r in conn.execute("SELECT track_id, bpm_raw, vocal_features FROM analysis").fetchall():
-        feats = json.loads(r["vocal_features"] or "{}")
-        prob = clf.predict_proba(feats) if feats else None
+    for r in conn.execute("SELECT track_id, bpm_raw, vocal_features, embedding FROM analysis").fetchall():
+        prob = clf.predict_proba(track_inputs_from_row(r)) if clf is not None else None
         conn.execute("UPDATE analysis SET vocal_prob=? WHERE track_id=?", (prob, r["track_id"]))
         conn.execute("UPDATE tracks SET vocal_prob=? WHERE id=?", (prob, r["track_id"]))
         bpm = analysis_bpm(r["bpm_raw"], cfg)

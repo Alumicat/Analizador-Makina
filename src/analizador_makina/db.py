@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS analysis (
     key_confidence REAL,
     vocal_features TEXT,     -- JSON
     vocal_prob REAL,
+    embedding BLOB,          -- media de embeddings YAMNet (float16), para entrenar
     fingerprint TEXT,        -- Chromaprint comprimido (para AcoustID)
     fp_duration REAL,
     seconds REAL,            -- tiempo de análisis
@@ -309,22 +310,38 @@ def merge_into(conn, keep_id: int, drop_id: int) -> None:
 def save_analysis(conn, track_id: int, res: dict, commit: bool = True) -> None:
     conn.execute(
         """INSERT INTO analysis(track_id, bpm_raw, bpm_confidence, musical_key, key_confidence,
-               vocal_features, vocal_prob, fingerprint, fp_duration, seconds, analyzed_at)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?)
+               vocal_features, vocal_prob, embedding, fingerprint, fp_duration, seconds, analyzed_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(track_id) DO UPDATE SET bpm_raw=excluded.bpm_raw,
                bpm_confidence=excluded.bpm_confidence, musical_key=excluded.musical_key,
                key_confidence=excluded.key_confidence, vocal_features=excluded.vocal_features,
-               vocal_prob=excluded.vocal_prob,
+               vocal_prob=excluded.vocal_prob, embedding=excluded.embedding,
                fingerprint=COALESCE(excluded.fingerprint, analysis.fingerprint),
                fp_duration=COALESCE(excluded.fp_duration, analysis.fp_duration),
                seconds=excluded.seconds, analyzed_at=excluded.analyzed_at""",
         (track_id, res.get("bpm_raw"), res.get("bpm_confidence"), res.get("key"),
          res.get("key_confidence"), json.dumps(res.get("vocal_features") or {}),
-         res.get("vocal_prob"), res.get("fingerprint"), res.get("fp_duration"),
+         res.get("vocal_prob"), _emb_blob(res.get("embedding")), res.get("fingerprint"), res.get("fp_duration"),
          res.get("seconds"), time.time()))
     conn.execute("UPDATE tracks SET analyzed=1, vocal_prob=? WHERE id=?", (res.get("vocal_prob"), track_id))
     if commit:
         conn.commit()
+
+
+def _emb_blob(emb):
+    if emb is None:
+        return None
+    import numpy as np
+
+    return np.asarray(emb, dtype=np.float16).tobytes()
+
+
+def emb_from_blob(blob):
+    if not blob:
+        return None
+    import numpy as np
+
+    return np.frombuffer(blob, dtype=np.float16).astype(np.float32)
 
 
 def get_analysis(conn, track_id: int) -> sqlite3.Row | None:

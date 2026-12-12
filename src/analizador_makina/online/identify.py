@@ -44,7 +44,7 @@ class Identifier:
         """Primero los temas sin año en la etiqueta: son los que más ganan."""
         sql = """SELECT q.track_id FROM queue q JOIN tracks t ON t.id=q.track_id
                  WHERE q.task='identify' AND q.state='pending' AND q.next_try <= ?
-                 AND t.status = 'ok'"""
+                 AND t.status = 'ok' AND t.analyzed = 1"""
         params: list = [time.time()]
         if folder:
             import os
@@ -53,13 +53,14 @@ class Identifier:
             params += [folder, folder.rstrip("\\/") + os.sep + "%"]
         sql += """ ORDER BY q.priority DESC,
                    CASE WHEN t.year_src='tag' THEN 1 ELSE 0 END,
-                   CASE WHEN t.analyzed=1 THEN 0 ELSE 1 END, q.track_id LIMIT ?"""
+                   q.track_id LIMIT ?"""
         params.append(limit)
         return [r[0] for r in self.conn.execute(sql, params)]
 
     def process_pending(self, limit: int = 1_000_000, folder: str | None = None,
                         should_stop: Callable[[], bool] | None = None,
-                        on_progress: Callable[[int, int], None] | None = None) -> str:
+                        on_progress: Callable[[int, int], None] | None = None,
+                        on_track: Callable[[int], None] | None = None) -> str:
         """Procesa la cola. Devuelve 'terminado', 'detenido' o 'sin conexión'.
 
         Sin conexión no se hace nada: los temas con año en la etiqueta ya lo
@@ -96,6 +97,8 @@ class Identifier:
                     log.exception("Error identificando tema %s", tid)
                     db.task_failed(self.conn, tid, "identify", f"{type(e).__name__}: {e}", retry_in=None)
                 done += 1
+                if on_track:
+                    on_track(tid)
                 if on_progress:
                     on_progress(done, total)
         return "terminado"

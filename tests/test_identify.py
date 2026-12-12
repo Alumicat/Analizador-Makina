@@ -137,6 +137,7 @@ def test_offline_keeps_queue():
     conn = db.connect(library.db_path())
     tid = db.insert_track(conn, {"identity": "i", "path": "/m/a.mp3", "folder": "/m", "filename": "a.mp3"})
     db.set_field(conn, tid, "title", "Tema", "filename")
+    conn.execute("UPDATE tracks SET analyzed=1 WHERE id=?", (tid,))
     db.enqueue(conn, [tid], "identify")
     client = http.Client(conn, session=Down({}), sleep=lambda s: None, use_limits=False)
     ident = identify.Identifier(conn, config.Config(), client=client)

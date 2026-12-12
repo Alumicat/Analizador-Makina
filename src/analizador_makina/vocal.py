@@ -1,10 +1,10 @@
 """Detección de voz: YAMNet (ONNX) + clasificador logístico entrenable.
 
-YAMNet da, cada 0,48 s, la probabilidad de 521 clases de AudioSet. De ahí se
-sacan unas pocas características que separan "vocal" (frases cantadas, rapeadas
-o habladas) de "melodía" (como mucho un grito o una palabra suelta): sobre todo
-la duración de los tramos seguidos con voz. Un clasificador logístico pequeño
-convierte esas características en una probabilidad de "vocal".
+YAMNet da, cada 0,48 s, un embedding de 1024 valores y la probabilidad de 521
+clases de AudioSet. Por tema se guarda la media de los embeddings (una palabra
+suelta pesa poco en la media; frases a lo largo del tema pesan mucho) y unas
+características de las clases de voz. Un clasificador logístico entrenado con
+temas etiquetados da la probabilidad de "vocal".
 
 El clasificador se puede reentrenar con temas de referencia (calibración). Con
 pocos ejemplos el entrenamiento se regulariza hacia el modelo anterior, para
@@ -188,13 +188,28 @@ def voice_features(fragments: list[dict[str, np.ndarray]]) -> dict[str, float]:
 
 # --- Clasificador logístico ----------------------------------------------------
 
+EMB_DIM = 1024
+EMB_NAMES = [f"e{i}" for i in range(EMB_DIM)]
+ALL_FEATURES = EMB_NAMES + FEATURE_NAMES
+
+
 def _sigmoid(z):
     return 1.0 / (1.0 + np.exp(-np.clip(z, -40, 40)))
 
 
+def track_inputs(vocal_features: dict | None, embedding) -> dict:
+    """Entrada del clasificador para un tema: características + embedding medio."""
+    return {"feats": vocal_features or {}, "emb": None if embedding is None else np.asarray(embedding, np.float32)}
+
+
 @dataclass
 class VocalClassifier:
-    """Regresión logística sobre FEATURE_NAMES (estandarizadas)."""
+    """Regresión logística sobre el embedding medio de YAMNet y las características de voz.
+
+    Prueba realizada: con voz mezclada sobre música, las clases "Speech" y
+    "Singing" de YAMNet casi no se activan (domina "Music"), pero el embedding
+    sí separa vocal de melodía. Por eso el modelo necesita ejemplos etiquetados.
+    """
 
     weights: list[float]
     bias: float
@@ -203,7 +218,8 @@ class VocalClassifier:
     threshold: float = 0.5
     trained_on: int = 0
     description: str = ""
-    feature_names: list[str] = field(default_factory=lambda: list(FEATURE_NAMES))
+    feature_names: list[str] = field(default_factory=lambda: list(ALL_FEATURES))
+    l2: float = 50.0
 
     # -- persistencia
     @classmethod
@@ -215,81 +231,103 @@ class VocalClassifier:
     def save(self, path: str) -> None:
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(self.__dict__, fh, indent=2, ensure_ascii=False)
+            json.dump({k: v for k, v in self.__dict__.items() if not k.startswith("_")}, fh, ensure_ascii=False)
         os.replace(tmp, path)
 
-    # -- uso
-    def _x(self, feats: dict[str, float]) -> np.ndarray:
-        x = np.array([float(feats.get(n, 0.0)) for n in self.feature_names])
-        return (x - np.array(self.mean)) / np.array(self.std)
+    def __eq__(self, other):
+        return isinstance(other, VocalClassifier) and all(
+            getattr(self, k) == getattr(other, k) for k in
+            ("weights", "bias", "mean", "std", "threshold", "trained_on", "description", "feature_names", "l2"))
 
-    def predict_proba(self, feats: dict[str, float]) -> float:
-        z = float(self._x(feats) @ np.array(self.weights) + self.bias)
+    # -- uso
+    def vector(self, inp: dict) -> np.ndarray | None:
+        """Vector en el orden de feature_names; None si falta el embedding y hace falta."""
+        feats, emb = inp.get("feats") or {}, inp.get("emb")
+        out = np.zeros(len(self.feature_names))
+        for i, n in enumerate(self.feature_names):
+            if n[0] == "e" and n[1:].isdigit():
+                if emb is None or len(emb) <= int(n[1:]):
+                    return None
+                out[i] = emb[int(n[1:])]
+            else:
+                out[i] = float(feats.get(n, 0.0))
+        return out
+
+    def predict_proba(self, inp: dict) -> float | None:
+        x = self.vector(inp)
+        if x is None:
+            return None
+        z = float(((x - np.array(self.mean)) / np.array(self.std)) @ np.array(self.weights) + self.bias)
         return float(_sigmoid(z))
 
-    def predict(self, feats: dict[str, float], threshold: float | None = None) -> str:
+    def predict(self, inp: dict, threshold: float | None = None) -> str | None:
+        p = self.predict_proba(inp)
+        if p is None:
+            return None
         t = self.threshold if threshold is None else threshold
-        return "vocal" if self.predict_proba(feats) >= t else "melodia"
+        return "vocal" if p >= t else "melodia"
 
     # -- entrenamiento
-    def trained(self, feats: list[dict[str, float]], labels: list[int],
-                l2: float | None = None, refit_scaler: bool = False) -> "VocalClassifier":
-        """Devuelve un clasificador nuevo entrenado con estos ejemplos.
+    def trained(self, inputs: list[dict], labels: list[int], l2: float | None = None,
+                refit_scaler: bool | None = None) -> "VocalClassifier":
+        """Devuelve un clasificador nuevo entrenado con estos ejemplos (1 = vocal).
 
-        labels: 1 = vocal, 0 = melodía. La penalización L2 empuja los pesos hacia
-        los del modelo actual (no hacia cero): con 10-20 temas solo se corrige
-        lo que los datos justifican.
+        La penalización L2 empuja los pesos hacia los del modelo actual (no hacia
+        cero): con 10-20 temas solo se corrige lo que los datos justifican.
         """
-        if len(feats) != len(labels) or not feats:
-            raise ValueError("Hacen falta ejemplos con etiqueta")
-        X = np.array([[float(f.get(n, 0.0)) for n in self.feature_names] for f in feats])
-        y = np.array(labels, dtype=float)
-        mean, std = np.array(self.mean), np.array(self.std)
-        if refit_scaler and len(X) >= 20:
+        from scipy.optimize import minimize
+
+        X = [self.vector(i) for i in inputs]
+        keep = [k for k, x in enumerate(X) if x is not None]
+        if not keep or len(set(labels[k] for k in keep)) < 2:
+            raise ValueError("Hacen falta ejemplos analizados de los dos tipos")
+        X = np.array([X[k] for k in keep])
+        y = np.array([labels[k] for k in keep], dtype=float)
+        if refit_scaler is None:
+            refit_scaler = self.trained_on == 0  # modelo vacío: escalar con estos datos
+        mean, std = np.array(self.mean, float), np.array(self.std, float)
+        if refit_scaler:
             mean = X.mean(axis=0)
-            std = np.where(X.std(axis=0) > 1e-6, X.std(axis=0), 1.0)
+            sd = X.std(axis=0)
+            std = np.where(sd > 1e-6, sd, 1.0)
         Xs = (X - mean) / std
-        w0 = np.array(self.weights, dtype=float)
+        w0 = np.array(self.weights, float)
         b0 = float(self.bias)
-        if l2 is None:
-            l2 = max(0.5, 10.0 / len(X))
-        w, b = w0.copy(), b0
-        for _ in range(100):  # Newton-Raphson
-            p = _sigmoid(Xs @ w + b)
-            g_w = Xs.T @ (p - y) / len(y) + l2 * (w - w0) / len(y)
-            g_b = float(np.mean(p - y))
-            s = p * (1 - p)
-            H = np.zeros((len(w) + 1, len(w) + 1))
-            Xa = np.hstack([Xs, np.ones((len(Xs), 1))])
-            H = Xa.T @ (Xa * s[:, None]) / len(y)
-            H[:-1, :-1] += np.eye(len(w)) * l2 / len(y)
-            H[-1, -1] += 1e-6
-            step = np.linalg.solve(H, np.concatenate([g_w, [g_b]]))
-            w -= step[:-1]
-            b -= step[-1]
-            if np.abs(step).max() < 1e-7:
-                break
-        return VocalClassifier(weights=w.tolist(), bias=float(b), mean=mean.tolist(),
-                               std=std.tolist(), threshold=self.threshold,
-                               trained_on=len(X), description=self.description,
-                               feature_names=list(self.feature_names))
+        lam = self.l2 if l2 is None else l2
+
+        def f(theta):
+            w, b = theta[:-1], theta[-1]
+            z = Xs @ w + b
+            p = _sigmoid(z)
+            loss = np.sum(np.logaddexp(0, z) - y * z) + 0.5 * lam * np.sum((w - w0) ** 2)
+            g = np.concatenate([Xs.T @ (p - y) + lam * (w - w0), [np.sum(p - y)]])
+            return loss, g
+
+        res = minimize(f, np.concatenate([w0, [b0]]), jac=True, method="L-BFGS-B",
+                       options={"maxiter": 500})
+        w, b = res.x[:-1], float(res.x[-1])
+        return VocalClassifier(weights=w.tolist(), bias=b, mean=mean.tolist(), std=std.tolist(),
+                               threshold=self.threshold, trained_on=self.trained_on + len(y),
+                               description=self.description, feature_names=list(self.feature_names),
+                               l2=self.l2)
 
 
-def default_classifier() -> VocalClassifier:
-    """Modelo inicial sin entrenar: reglas razonables escritas a mano.
+def empty_classifier(feature_names: list[str] | None = None, l2: float = 50.0) -> VocalClassifier:
+    """Modelo sin entrenar (todos los pesos a cero). No se usa para predecir:
+    solo es el punto de partida del entrenamiento."""
+    names = list(feature_names or ALL_FEATURES)
+    return VocalClassifier(weights=[0.0] * len(names), bias=0.0, mean=[0.0] * len(names),
+                           std=[1.0] * len(names), trained_on=0, feature_names=names, l2=l2,
+                           description="Sin entrenar")
 
-    Da peso a los tramos largos con voz (frases) y casi ninguno a la voz suelta.
-    Hay que sustituirlo por uno entrenado con temas reales (ver cli train).
-    """
+
+def rules_classifier() -> VocalClassifier:
+    """Reglas escritas a mano sobre las clases de voz de YAMNet (candidato A de la
+    fase 1). Se conserva solo para comparar: con voz sobre música apenas detecta nada."""
     return VocalClassifier(
-        weights=[3.0, 1.0, 2.0, 2.0, 4.0, 3.0, 0.5, 0.5, 0.5],
-        bias=-4.0,
-        mean=[0.0] * len(FEATURE_NAMES),
-        std=[1.0] * len(FEATURE_NAMES),
-        threshold=0.5,
-        trained_on=0,
-        description="Inicial (reglas a mano, sin entrenar)",
-    )
+        weights=[3.0, 1.0, 2.0, 2.0, 4.0, 3.0, 0.5, 0.5, 0.5], bias=-4.0,
+        mean=[0.0] * len(FEATURE_NAMES), std=[1.0] * len(FEATURE_NAMES), trained_on=0,
+        feature_names=list(FEATURE_NAMES), l2=1.0, description="Reglas a mano (sin entrenar)")
 
 
 def best_threshold(probs: list[float], labels: list[int]) -> tuple[float, float]:
