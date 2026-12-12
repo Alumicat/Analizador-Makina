@@ -9,107 +9,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTextBrowser,
                                QVBoxLayout)
 
-from .. import APP_NAME, calibration, config as config_mod, db, errorlog, platform_utils
+from .. import APP_NAME, calibration, config as config_mod, db, discogs_account, errorlog, platform_utils
 from ..musical_key import camelot_name, parse_key
-from ..online.discogs import TOKEN_PAGE
-
-DISCOGS_TUTORIAL = f"""
-<h3>Cómo conseguir el token de Discogs</h3>
-<p>Con el token, la app encuentra el año de muchos más temas de makina y hardcore.
-Sin él funciona igual, pero identifica menos.</p>
-<ol>
-<li>Entra en <b>discogs.com</b> e inicia sesión. Si no tienes cuenta, crea una gratuita con
-"Registrarse" y confirma el correo que te envían.</li>
-<li>Con la sesión iniciada, pulsa el botón <b>"Abrir página de Discogs"</b> de esta ventana.
-Si no se abre, ve a <b>{TOKEN_PAGE}</b>, o entra en tu perfil, luego <i>Settings</i> y después la
-pestaña <i>Developers</i>.</li>
-<li>Pulsa el botón <b>"Generate new token"</b>.</li>
-<li>Aparece una cadena larga de letras y números: es tu token. Selecciónala entera y cópiala
-con <b>Ctrl+C</b>.</li>
-<li>Vuelve a esta ventana, pégalo en el campo <b>"Token de Discogs"</b> con <b>Ctrl+V</b> y pulsa
-<b>"Probar token"</b>.</li>
-<li>Si aparece el aviso verde de que funciona, pulsa <b>"Guardar"</b>. Ya no tendrás que repetirlo.</li>
-</ol>
-<p><b>⚠ El token es personal: no se lo des a nadie.</b> Si quieres anularlo, vuelve a la misma
-página de Discogs y genera uno nuevo.</p>
-<p><b>⏱ Discogs limita las consultas a unas 60 por minuto</b>, así que con miles de temas la
-búsqueda puede tardar más de una hora. Es normal y se puede dejar en segundo plano.</p>
-<p style="color:#666">El token se guarda solo en tu PC (carpeta de datos de la app) y únicamente
-se envía a Discogs.</p>
-"""
-
-
-class DiscogsTokenDialog(QDialog):
-    def __init__(self, cfg: config_mod.Config, parent=None):
-        super().__init__(parent)
-        self.cfg = cfg
-        self.setWindowTitle("¿Cómo consigo el token de Discogs?")
-        self.resize(620, 640)
-        lay = QVBoxLayout(self)
-        txt = QTextBrowser()
-        txt.setHtml(DISCOGS_TUTORIAL)
-        txt.setOpenExternalLinks(True)
-        lay.addWidget(txt, 1)
-        btn_open = QPushButton("Abrir página de Discogs")
-        btn_open.clicked.connect(lambda: platform_utils.open_url(TOKEN_PAGE))
-        lay.addWidget(btn_open)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Token de Discogs:"))
-        self.edit = QLineEdit(cfg.discogs_token)
-        self.edit.setPlaceholderText("Pega aquí el token con Ctrl+V")
-        self.edit.setEchoMode(QLineEdit.PasswordEchoOnEdit)
-        row.addWidget(self.edit, 1)
-        self.btn_test = QPushButton("Probar token")
-        self.btn_test.clicked.connect(self.test)
-        row.addWidget(self.btn_test)
-        lay.addLayout(row)
-        self.result = QLabel("")
-        self.result.setWordWrap(True)
-        lay.addWidget(self.result)
-        btns = QDialogButtonBox()
-        self.btn_save = btns.addButton("Guardar", QDialogButtonBox.AcceptRole)
-        btns.addButton("Cancelar", QDialogButtonBox.RejectRole)
-        self.btn_delete = btns.addButton("Borrar token", QDialogButtonBox.DestructiveRole)
-        btns.accepted.connect(self.save)
-        btns.rejected.connect(self.reject)
-        self.btn_delete.clicked.connect(self.delete)
-        lay.addWidget(btns)
-        self._worker = None
-        self._tested_ok = False
-
-    def test(self):
-        from .workers import TokenTestWorker
-
-        self.btn_test.setEnabled(False)
-        self.result.setStyleSheet("")
-        self.result.setText("Comprobando con Discogs...")
-        self._worker = TokenTestWorker(self.edit.text().strip(), self)
-        self._worker.done.connect(self._tested)
-        self._worker.start()
-
-    def _tested(self, ok: bool, msg: str):
-        self.btn_test.setEnabled(True)
-        self._tested_ok = ok
-        self.result.setText(("✅ " if ok else "❌ ") + msg)
-        self.result.setStyleSheet("color: #1b7f2a; font-weight: bold" if ok else "color: #b00020; font-weight: bold")
-
-    def save(self):
-        token = self.edit.text().strip()
-        if token and not self._tested_ok:
-            r = QMessageBox.question(self, "Token sin probar",
-                                     "No has probado el token o la prueba falló. ¿Guardarlo de todas formas?")
-            if r != QMessageBox.Yes:
-                return
-        self.cfg.discogs_token = token
-        config_mod.save(self.cfg)
-        self.accept()
-
-    def delete(self):
-        self.cfg.discogs_token = ""
-        config_mod.save(self.cfg)
-        self.edit.clear()
-        self.result.setText("Token borrado.")
-
 
 class FirstRunDialog(QDialog):
     def __init__(self, cfg: config_mod.Config, parent=None):
@@ -129,16 +30,14 @@ class FirstRunDialog(QDialog):
         <ol>
           <li>Pulsa <b>"Añadir carpeta"</b> y elige una carpeta de música.</li>
           <li>Pulsa <b>"Analizar esta carpeta"</b> (puedes ir carpeta a carpeta).</li>
-          <li>Opcional: configura el token de Discogs para encontrar más años.</li>
+          <li>Opcional: conecta tu cuenta de Discogs para encontrar más años (se abre a continuación;
+          puedes dejarlo para más tarde).</li>
           <li>Recomendado: usa <b>Herramientas → Calibración</b> con 10-20 temas tuyos para que el
           detector de melodía/vocal aprenda tu criterio.</li>
         </ol>
         <p>Nada sale de tu PC salvo las consultas a AcoustID, MusicBrainz y Discogs para buscar el año.</p>
         """)
         lay.addWidget(t, 1)
-        b = QPushButton("¿Cómo consigo el token de Discogs?")
-        b.clicked.connect(lambda: DiscogsTokenDialog(cfg, self).exec())
-        lay.addWidget(b)
         ok = QPushButton("Empezar")
         ok.setDefault(True)
         ok.clicked.connect(self.accept)
@@ -195,7 +94,7 @@ class SettingsDialog(QDialog):
         self.lbl_discogs = QLabel()
         self._update_discogs_label()
         gl.addWidget(self.lbl_discogs, 1)
-        b = QPushButton("¿Cómo consigo el token de Discogs?")
+        b = QPushButton("Conectar Discogs...")
         b.clicked.connect(self._discogs)
         gl.addWidget(b)
         lay.addWidget(g)
@@ -219,10 +118,17 @@ class SettingsDialog(QDialog):
         lay.addWidget(btns)
 
     def _update_discogs_label(self):
-        self.lbl_discogs.setText("Token configurado ✅" if self.cfg.discogs_token else "Sin token (se identifican menos temas)")
+        self.lbl_discogs.setText(discogs_account.status_text(self.cfg))
 
     def _discogs(self):
-        DiscogsTokenDialog(self.cfg, self).exec()
+        from .discogs_wizard import ConnectDiscogsDialog
+
+        dlg = ConnectDiscogsDialog(self.cfg, self)
+        p = self.parent()
+        if p is not None and hasattr(p, "_discogs_connected"):
+            dlg.connected.connect(p._discogs_connected)
+            dlg.disconnected.connect(p._update_discogs_status)
+        dlg.exec()
         self._update_discogs_label()
 
     def _defaults(self):

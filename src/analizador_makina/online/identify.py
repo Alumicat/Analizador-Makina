@@ -32,12 +32,18 @@ DURATION_TOL = 5.0
 
 class Identifier:
     def __init__(self, conn, cfg: Config, offline: bool = False, client: Client | None = None,
-                 use_discogs: bool | None = None):
+                 use_discogs: bool | None = None, discogs_token: str | None = None):
         self.conn = conn
         self.cfg = cfg
         self.offline = offline or not cfg.online_enabled
         self.client = client or Client(conn)
-        self.use_discogs = bool(cfg.discogs_token) if use_discogs is None else use_discogs
+        # Sin token explícito se usa el conectado en la app y se relee cada 30 s, para que
+        # conectar o desconectar Discogs con la identificación en marcha tenga efecto.
+        self._auto_token = discogs_token is None and use_discogs is not False
+        self._token_read_at = 0.0
+        self.discogs_token = discogs_token or ""
+        self.use_discogs = bool(self.discogs_token) and use_discogs is not False
+        self._refresh_token()
         self.stats = {"tag": 0, "online": 0, "review": 0, "unidentified": 0, "errors": 0}
 
     # -- cola ------------------------------------------------------------------
@@ -105,7 +111,16 @@ class Identifier:
         return "terminado"
 
     # -- un tema ---------------------------------------------------------------
+    def _refresh_token(self):
+        if not self._auto_token or time.monotonic() - self._token_read_at < 30:
+            return
+        from .. import discogs_account
+        self._token_read_at = time.monotonic()
+        self.discogs_token = discogs_account.usable_token(self.cfg)
+        self.use_discogs = bool(self.discogs_token)
+
     def identify_track(self, track_id: int) -> str:
+        self._refresh_token()
         t = db.get_track(self.conn, track_id)
         if t is None:
             return "none"
@@ -140,7 +155,7 @@ class Identifier:
                     if self._duration_ok(c.get("duration"), duration):
                         high.append(c)
                 candidates += mb
-                if self.use_discogs and self.cfg.discogs_token:
+                if self.use_discogs:
                     dc = self._discogs(artist, title, duration)
                     candidates += dc
                     high += [c for c in dc if c.get("_high")]
@@ -187,8 +202,19 @@ class Identifier:
         return a is not None and b is not None and abs(float(a) - float(b)) <= DURATION_TOL
 
     def _discogs(self, artist, title, duration) -> list[dict]:
-        token = self.cfg.discogs_token
-        results = discogs.search(self.client, token, artist, title)
+        token = self.discogs_token
+        try:
+            results = discogs.search(self.client, token, artist, title)
+        except ServiceError as e:
+            if e.status in (401, 403):
+                # token revocado: se deja de usar Discogs y la app pedirá reconectar
+                from .. import discogs_account
+                log.warning("Discogs rechaza el token (HTTP %s): se deja de usar hasta reconectar", e.status)
+                discogs_account.set_status(self.cfg, discogs_account.STATUS_INVALID)
+                self.use_discogs = False
+                self.discogs_token = ""
+                return []
+            raise
         cands = discogs.candidates_from_search(results)
         # Verificar la pista (título y duración) en las 3 ediciones más antiguas
         for c in sorted(cands, key=lambda c: c["year"])[:3]:

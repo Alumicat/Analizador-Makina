@@ -32,7 +32,10 @@ def builtin_acoustid_key() -> str:
 
 @dataclass
 class Config:
-    discogs_token: str = ""
+    # El token de Discogs NO está aquí: va al Administrador de credenciales (discogs_account.py)
+    discogs_user: str = ""          # nombre de usuario devuelto por Discogs (no es secreto)
+    discogs_status: str = ""        # connected | invalid | unchecked | ""
+    discogs_wizard_shown: bool = False
     acoustid_key: str = ""          # propia del usuario; vacía = la incluida
     listened_seconds: int = DEFAULT_LISTENED_SECONDS
     vocal_threshold: float = DEFAULT_VOCAL_THRESHOLD
@@ -70,9 +73,12 @@ def load() -> Config:
         try:
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
+            legacy = data.pop("discogs_token", "")
             for k, v in data.items():
-                if hasattr(cfg, k):
+                if hasattr(cfg, k) and not k.startswith("_"):
                     setattr(cfg, k, v)
+            if legacy:      # versión anterior: token en texto plano, se migra al arrancar
+                cfg._legacy_discogs_token = legacy
         except (OSError, ValueError):
             pass  # configuración dañada: se usan los valores por defecto
     return cfg
@@ -82,5 +88,5 @@ def save(cfg: Config) -> None:
     path = config_path()
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(asdict(cfg), fh, indent=2, ensure_ascii=False)
+        json.dump(asdict(cfg), fh, indent=2, ensure_ascii=False)   # asdict no incluye _legacy_*
     os.replace(tmp, path)

@@ -12,11 +12,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDockWid
                                QMenu, QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableView,
                                QVBoxLayout, QWidget)
 
-from .. import APP_NAME, __version__, config as config_mod, db, library, platform_utils, review
+from .. import APP_NAME, __version__, config as config_mod, db, discogs_account, library, platform_utils, review
 from ..musical_key import ALL_CAMELOT, camelot_name
 from .detail_panel import DetailPanel
-from .dialogs import (CalibrationDialog, DiscogsTokenDialog, FirstRunDialog, SettingsDialog,
-                      copy_error_report)
+from .dialogs import CalibrationDialog, FirstRunDialog, SettingsDialog, copy_error_report
+from .discogs_wizard import ConnectDiscogsDialog, IdentityWorker
 from .player import PlayerBar
 from .review_dialog import ReviewDialog
 from .table_model import COL, COLUMNS, ID_ROLE, Filters, TrackFilterProxy, TrackTableModel
@@ -96,6 +96,7 @@ class MainWindow(QMainWindow):
         d.setMinimumWidth(330)
         self.addDockWidget(Qt.RightDockWidgetArea, d)
 
+        self._build_discogs_banner(cl)
         self._build_menu()
         QShortcut(QKeySequence(Qt.Key_Space), self.table, activated=self.player.toggle)
         self.statusBar().showMessage("Listo")
@@ -129,12 +130,31 @@ class MainWindow(QMainWindow):
         h.addSeparator()
         h.addAction("Calibración...", self.open_calibration)
         h.addAction("Ajustes...", self.open_settings)
+        h.addAction("Conectar Discogs...", self.open_discogs_wizard)
         h.addAction("Reintentar identificación de años pendientes", self.retry_identification)
         h.addSeparator()
         h.addAction("Copiar informe de errores", lambda: copy_error_report(self, self._report_extra()))
         a = mb.addMenu("A&yuda")
-        a.addAction("¿Cómo consigo el token de Discogs?", lambda: DiscogsTokenDialog(self.cfg, self).exec())
+        a.addAction("Conectar Discogs...", self.open_discogs_wizard)
         a.addAction("Acerca de", self.about)
+
+    def _build_discogs_banner(self, layout):
+        self.discogs_banner = QWidget()
+        bl = QHBoxLayout(self.discogs_banner)
+        bl.setContentsMargins(6, 2, 6, 2)
+        self.discogs_banner.setStyleSheet("background:#fff4e5; color:#7a4a00")
+        bl.addWidget(QLabel("⚠ Discogs ya no acepta tu token (quizá lo regeneraste o lo anulaste). "
+                            "Hasta reconectar, los años se buscan sin Discogs."), 1)
+        b = QPushButton("Reconectar")
+        b.clicked.connect(self.open_discogs_wizard)
+        bl.addWidget(b)
+        x = QPushButton("Ocultar")
+        x.clicked.connect(lambda: self.discogs_banner.setVisible(False))
+        bl.addWidget(x)
+        self.discogs_banner.setVisible(False)
+        layout.insertWidget(0, self.discogs_banner)
+        self.lbl_discogs_status = QLabel()
+        self.statusBar().addPermanentWidget(self.lbl_discogs_status)
 
     def _build_folder_dock(self):
         w = QWidget()
@@ -666,6 +686,7 @@ class MainWindow(QMainWindow):
     def _identify_done(self, result):
         self._flush_refresh()
         self._update_review_action()
+        self._update_discogs_status()
         n = db.count_pending(self.conn, "identify")
         if result.startswith("error"):
             self.lbl_online.setText("Error en la identificación online (ver informe de errores)")
@@ -703,16 +724,63 @@ class MainWindow(QMainWindow):
             self.identify_worker.stop()
 
     def _startup(self):
+        discogs_account.migrate_plaintext(self.cfg)
         if not self.cfg.first_run_done:
             FirstRunDialog(self.cfg, self).exec()
             self.cfg.first_run_done = True
             config_mod.save(self.cfg)
+        if not self.cfg.discogs_wizard_shown:
+            self.cfg.discogs_wizard_shown = True
+            config_mod.save(self.cfg)
+            if not discogs_account.get_token():
+                self.open_discogs_wizard()
+        self._update_discogs_status()
+        self.revalidate_discogs()
         pend_a = db.count_pending(self.conn, "analyze")
         if pend_a:
             self.statusBar().showMessage(f"Retomando lo pendiente: {pend_a} temas por analizar", 10000)
             self.start_analysis(None)
         elif db.count_pending(self.conn, "identify"):
             self.start_identification()
+
+    # ------------------------------------------------------------------ Discogs
+    def open_discogs_wizard(self):
+        dlg = ConnectDiscogsDialog(self.cfg, self)
+        dlg.connected.connect(self._discogs_connected)
+        dlg.disconnected.connect(self._update_discogs_status)
+        dlg.exec()
+        self._update_discogs_status()
+
+    def revalidate_discogs(self):
+        """En cada arranque, en segundo plano: ¿sigue funcionando el token?"""
+        token = discogs_account.get_token()
+        if not token:
+            return
+        self._discogs_check = IdentityWorker(token, self)
+        self._discogs_check.done.connect(self._discogs_revalidated)
+        self._discogs_check.start()
+
+    def _discogs_revalidated(self, state: str, user: str, _msg: str):
+        if state == "ok":
+            discogs_account.set_status(self.cfg, discogs_account.STATUS_CONNECTED, user)
+        elif state == "invalid":
+            discogs_account.set_status(self.cfg, discogs_account.STATUS_INVALID)
+        # 'error' (sin conexión): se conserva el token y el estado; se volverá a probar en el próximo arranque
+        self._update_discogs_status()
+
+    def _discogs_connected(self, _user: str):
+        self._update_discogs_status()
+        # los temas sin año o por revisar se vuelven a buscar, ahora también en Discogs
+        ids = [r["id"] for r in self.conn.execute(
+            "SELECT id FROM tracks WHERE status='ok' AND analyzed=1 AND year_status IN ('unidentified','review') "
+            "AND COALESCE(year_src,'') != 'manual'")]
+        if ids:
+            self.reidentify(ids)
+
+    def _update_discogs_status(self):
+        self.lbl_discogs_status.setText(discogs_account.status_text(self.cfg))
+        invalid = bool(discogs_account.get_token()) and self.cfg.discogs_status == discogs_account.STATUS_INVALID
+        self.discogs_banner.setVisible(invalid)
 
     # ------------------------------------------------------------------ otros
     def _update_model_banner(self):
@@ -786,7 +854,7 @@ class MainWindow(QMainWindow):
                 "Pendientes de análisis": db.count_pending(self.conn, "analyze"),
                 "Pendientes de año": db.count_pending(self.conn, "identify"),
                 "Detector de voz": clf.description if clf else "sin entrenar",
-                "Token Discogs": "sí" if self.cfg.discogs_token else "no"}
+                "Discogs": discogs_account.status_text(self.cfg)}
 
     def closeEvent(self, ev):
         running = self._busy() or (self.identify_worker and self.identify_worker.isRunning())

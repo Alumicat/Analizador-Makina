@@ -42,6 +42,43 @@ def selftest() -> dict:
 
     check("base_de_datos", _db)
 
+    def _creds():
+        from . import credentials
+
+        name = "autocomprobacion_" + os.urandom(4).hex()
+        credentials.set_secret(name, "prueba-ñ")
+        try:
+            if credentials.get_secret(name) != "prueba-ñ":
+                raise RuntimeError("el valor leído no coincide")
+        finally:
+            credentials.delete_secret(name)
+        if credentials.get_secret(name) is not None:
+            raise RuntimeError("no se borró")
+        return credentials.backend_name() + " OK"
+
+    check("credenciales", _creds)
+
+    def _tags():
+        from . import tags
+
+        out = {}
+        for ext in ("mp3", "flac", "wav", "m4a", "ogg"):
+            f = os.path.join(tmp, f"etiquetas.{ext}")
+            extra = ["-c:a", "libvorbis"] if ext == "ogg" else []
+            r = subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=3", "-ac", "2",
+                                "-metadata", "artist=Prueba", "-metadata", "title=Tema", "-metadata", "date=1997",
+                                *extra, f], capture_output=True, **platform_utils.subprocess_kwargs())
+            if r.returncode != 0:
+                out[ext] = "no se pudo crear el archivo de prueba"
+                continue
+            info = tags.read_file_info(f)
+            out[ext] = {"año": info["year"], "duracion": round(info["duration"] or 0, 1), "bitrate": info["bitrate"]}
+            if info["year"] != 1997 or not info["duration"]:
+                raise RuntimeError(f"{ext}: {out[ext]}")
+        return out
+
+    check("etiquetas", _tags)
+
     def _analysis():
         wav = os.path.join(tmp, "prueba.wav")
         subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=20",

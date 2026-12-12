@@ -198,10 +198,9 @@ def cmd_identificar(args):
     from .online import identify
 
     cfg = config_mod.load()
-    if args.discogs is not None:
-        cfg.discogs_token = args.discogs
     conn = db.connect(args.db)
-    ident = identify.Identifier(conn, cfg)
+    # --discogs TOKEN solo para esta ejecución (no se guarda); sin él, el token conectado en la app
+    ident = identify.Identifier(conn, cfg, discogs_token=args.discogs)
     res = ident.process_pending(on_progress=lambda d, t: print(f"\r{d}/{t}", end="", flush=True))
     print(f"\n{res}: {ident.stats}")
     total = conn.execute("SELECT COUNT(*) FROM tracks WHERE status='ok'").fetchone()[0]

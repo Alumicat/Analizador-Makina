@@ -148,24 +148,3 @@ class IdentifyWorker(QThread):
             conn.close()
         self.status.emit("")
         self.finished_identify.emit(result)
-
-
-class TokenTestWorker(QThread):
-    done = Signal(bool, str)
-
-    def __init__(self, token: str, parent=None):
-        super().__init__(parent)
-        self.token = token
-
-    def run(self):
-        from ..online import discogs
-        from ..online.http import Client
-
-        conn = db.connect(library.db_path())
-        try:
-            ok, msg = discogs.test_token(Client(conn, max_retries=1), self.token)
-        except Exception as e:  # noqa: BLE001
-            ok, msg = False, f"No se pudo comprobar: {e}"
-        finally:
-            conn.close()
-        self.done.emit(ok, msg)

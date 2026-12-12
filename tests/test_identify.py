@@ -26,6 +26,8 @@ class FakeSession:
         self.calls.append((method, url, params, data, headers))
         for key, payload in self.routes.items():
             if key in url:
+                if isinstance(payload, tuple):
+                    return FakeResp(*payload)
                 return FakeResp(payload(params, data) if callable(payload) else payload)
         return FakeResp({}, 404)
 
@@ -36,9 +38,9 @@ def make(routes, discogs_token="", track=None):
                                  "duration": 360.0})
     for k, v in (track or {}).items():
         db.set_field(conn, tid, k, v[0], v[1])
-    cfg = config.Config(discogs_token=discogs_token, acoustid_key="KEY")
+    cfg = config.Config(acoustid_key="KEY")
     client = http.Client(conn, session=FakeSession(routes), sleep=lambda s: None, use_limits=False)
-    return conn, tid, identify.Identifier(conn, cfg, client=client)
+    return conn, tid, identify.Identifier(conn, cfg, client=client, discogs_token=discogs_token)
 
 
 def ac_result(score, years):
@@ -173,3 +175,12 @@ def test_rate_limiter_spacing():
     for _ in range(5):
         rl.wait()
     assert time.monotonic() - t0 >= 0.19
+
+
+def test_discogs_revoked_token_marks_invalid():
+    from analizador_makina import discogs_account
+    conn, tid, ident = make({"musicbrainz": {"recordings": []}, "database/search": ({}, 401)},
+                            discogs_token="T", track={"artist": ("DJ X", "tag"), "title": ("Tema", "tag")})
+    assert ident.identify_track(tid) == "unidentified"
+    assert ident.use_discogs is False
+    assert ident.cfg.discogs_status == discogs_account.STATUS_INVALID

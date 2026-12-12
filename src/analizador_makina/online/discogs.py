@@ -13,21 +13,30 @@ def _headers(token: str) -> dict:
     return {"Authorization": f"Discogs token={token.strip()}"}
 
 
-def test_token(client: Client, token: str) -> tuple[bool, str]:
-    """Consulta de prueba. Devuelve (funciona, mensaje para el usuario)."""
+def check_identity(client: Client, token: str) -> tuple[str, str, str]:
+    """Consulta de identidad (/oauth/identity).
+
+    Devuelve (estado, usuario, mensaje): estado 'ok', 'invalid' (Discogs rechaza
+    el token) o 'error' (no se pudo comprobar: sin conexión, servicio caído...).
+    """
     if not token or not token.strip():
-        return False, "El campo del token está vacío."
+        return "invalid", "", "El token está vacío."
     try:
         res = client.request_json("GET", f"{API}/oauth/identity", limiter=DISCOGS_LIMIT,
                                   headers=_headers(token))
     except ServiceError as e:
         if e.status in (401, 403):
-            return False, "Discogs no acepta este token. Cópialo otra vez entero, sin espacios."
-        return False, f"No se pudo comprobar: {e}"
-    except Exception as e:  # noqa: BLE001 (sin conexión, etc.)
-        return False, f"No se pudo conectar con Discogs: {e}"
-    user = res.get("username")
-    return True, f"Funciona. Conectado como {user}." if user else "Funciona."
+            return "invalid", "", "Discogs no acepta este token. Genera uno nuevo o cópialo otra vez entero."
+        return "error", "", f"No se pudo comprobar con Discogs ({e.status or 'error'}). Se reintentará."
+    except Exception:  # noqa: BLE001 (sin conexión, DNS, proxy...)
+        return "error", "", "No se pudo conectar con Discogs (¿sin conexión?). Se reintentará."
+    user = (res or {}).get("username") or ""
+    return "ok", user, f"Conectado como {user}" if user else "Conectado"
+
+
+def test_token(client: Client, token: str) -> tuple[bool, str]:
+    state, _user, msg = check_identity(client, token)
+    return state == "ok", msg
 
 
 def search(client: Client, token: str, artist: str | None, title: str, limit: int = 10) -> list[dict]:
