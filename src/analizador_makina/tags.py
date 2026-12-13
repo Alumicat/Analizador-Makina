@@ -67,6 +67,7 @@ def read_file_info(path: str) -> dict:
         "bitrate": int(round(t.bitrate)) if t.bitrate else None,
         "samplerate": int(t.samplerate) if t.samplerate else None,
         "codec": None,
+        "genre": _clean(getattr(t, "genre", None)),
     }
     if not info["duration"]:
         raise ValueError("No se pudo leer la duración (¿archivo dañado?)")

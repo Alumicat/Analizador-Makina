@@ -42,6 +42,9 @@ def _file_info(path: str) -> dict:
     }
 
 
+_CFG = None    # configuración cargada una vez por escaneo (mapa de géneros)
+
+
 def apply_tags(conn, track_id: int, path: str, tinfo: dict | None) -> None:
     """Rellena artista/título/año desde etiqueta o nombre de archivo (sin pisar lo manual)."""
     parsed = parse_filename(path)
@@ -57,6 +60,16 @@ def apply_tags(conn, track_id: int, path: str, tinfo: dict | None) -> None:
     if t.get("year"):
         if db.set_field(conn, track_id, "year", t["year"], "tag", commit=False):
             db.set_year_status(conn, track_id, "ok", commit=False)
+    if t.get("genre"):
+        from . import config as config_mod, genres
+
+        global _CFG
+        if _CFG is None:
+            _CFG = config_mod.load()
+        # puede venir "Makina; Hardcore" o "(25)Makina"
+        import re as _re
+        styles = [x for x in _re.split(r"[;/,]|\(\d+\)", t["genre"]) if x.strip()]
+        genres.apply_suggestion(conn, _CFG, track_id, styles, "etiqueta")
     if parsed.get("year_hint"):
         db.add_filename_candidate(conn, track_id, parsed["year_hint"])
 
@@ -118,6 +131,8 @@ def register_file(conn, path: str) -> tuple[int | None, str]:
 
 def scan_folder(conn, folder: str, progress: Callable[[int, str], None] | None = None,
                 should_stop: Callable[[], bool] | None = None) -> dict:
+    global _CFG
+    _CFG = None
     folder = os.path.normpath(os.path.abspath(folder))
     stats = {"new": 0, "moved": 0, "same": 0, "updated": 0, "error": 0, "not_found": 0}
     seen: set[str] = set()

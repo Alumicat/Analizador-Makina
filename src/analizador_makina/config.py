@@ -36,6 +36,12 @@ class Config:
     discogs_user: str = ""          # nombre de usuario devuelto por Discogs (no es secreto)
     discogs_status: str = ""        # connected | invalid | unchecked | ""
     discogs_wizard_shown: bool = False
+    genres: list = field(default_factory=lambda: ["Makina", "Hardtrance", "Hardcore", "Otros"])
+    genre_map: dict = field(default_factory=dict)     # estilo (normalizado) -> género de la lista
+    doubt_low: float = 0.35          # probabilidad de vocal entre doubt_low y doubt_high = "Dudoso"
+    doubt_high: float = 0.65
+    last_update_check: float = 0.0   # última comprobación de actualizaciones (epoch)
+    skipped_version: str = ""        # versión para la que se pulsó "Más tarde"
     acoustid_key: str = ""          # propia del usuario; vacía = la incluida
     listened_seconds: int = DEFAULT_LISTENED_SECONDS
     vocal_threshold: float = DEFAULT_VOCAL_THRESHOLD
@@ -57,6 +63,7 @@ class Config:
         return self.acoustid_key.strip() or builtin_acoustid_key()
 
     def reset_calibration(self) -> None:
+        self.doubt_low, self.doubt_high = 0.35, 0.65
         self.vocal_threshold = DEFAULT_VOCAL_THRESHOLD
         self.bpm_min = DEFAULT_BPM_MIN
         self.bpm_max = DEFAULT_BPM_MAX

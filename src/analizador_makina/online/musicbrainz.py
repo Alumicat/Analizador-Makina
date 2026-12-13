@@ -49,5 +49,7 @@ def candidates_from_recordings(recs: list[dict]) -> list[dict]:
             "release": rel_title, "score": (rec.get("score") or 0) / 100.0, "ext_id": rec.get("id"),
             "url": f"https://musicbrainz.org/recording/{rec.get('id')}",
             "duration": (length / 1000.0) if length else None,
+            "styles": [t.get("name") for t in sorted(rec.get("tags") or [], key=lambda t: -(t.get("count") or 0))
+                       if t.get("name")],
         })
     return out

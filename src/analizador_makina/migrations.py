@@ -104,6 +104,7 @@ MIGRATIONS: dict[int, tuple[str, list[str]]] = {
         "ALTER TABLE analysis ADD COLUMN seg_features TEXT",       # JSON: lista de dicts por segmento
         "ALTER TABLE analysis ADD COLUMN seg_positions TEXT",      # JSON: [[inicio, duración], ...]
         "ALTER TABLE analysis ADD COLUMN analysis_version INTEGER NOT NULL DEFAULT 1",
+        "ALTER TABLE year_candidates ADD COLUMN styles TEXT",      # JSON: estilos/géneros de la fuente
         "CREATE INDEX IF NOT EXISTS idx_tracks_year_status ON tracks(year_status)",
         """CREATE TABLE IF NOT EXISTS unmapped_styles (
                style TEXT PRIMARY KEY, source TEXT, count INTEGER NOT NULL DEFAULT 0, first_seen REAL)""",

@@ -20,7 +20,7 @@ from .. import db
 from ..config import Config
 from ..filename_parser import alt_query, same_artist, same_title, search_text, split_search_text
 from . import acoustid, discogs, musicbrainz
-from .. import review
+from .. import genres, review
 from .http import Client, OfflineError, ServiceError
 
 log = logging.getLogger("analizador.identify")
@@ -168,6 +168,14 @@ class Identifier:
             c.pop("_high", None)
         candidates = _dedupe(candidates)
         db.replace_candidates(self.conn, track_id, candidates, commit=False)
+        # género sugerido con los estilos de las fuentes (lo manual no se toca)
+        styles: list[str] = []
+        for c in sorted(candidates, key=lambda c: (0 if c in high else 1, 0 if c["source"] == "discogs" else 1)):
+            for st in c.get("styles") or []:
+                if st not in styles:
+                    styles.append(st)
+        if styles:
+            genres.apply_suggestion(self.conn, self.cfg, track_id, styles, "online")
 
         best_high = min((c["year"] for c in high), default=None)
         if tag_year:
@@ -266,6 +274,7 @@ class Identifier:
             if artist and not same_artist(tr_artist, artist):
                 continue
             c["score"] = 1.0          # pista comprobada en el tracklist (ver review.confidence)
+            c["styles"] = list(rel.get("styles") or []) + list(rel.get("genres") or []) or c.get("styles")
             if self._duration_ok(discogs.parse_duration(tr.get("duration")), duration):
                 c["_high"] = True
         for c in cands:

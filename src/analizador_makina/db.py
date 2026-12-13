@@ -264,10 +264,11 @@ def save_ident(conn, track_id: int, year: int | None, method: str, confidence: s
 def replace_candidates(conn, track_id: int, cands: list[dict], commit: bool = True) -> None:
     conn.execute("DELETE FROM year_candidates WHERE track_id=? AND source != 'filename'", (track_id,))
     conn.executemany(
-        """INSERT INTO year_candidates(track_id, year, source, artist, title, release, score, ext_id, url)
-           VALUES(?,?,?,?,?,?,?,?,?)""",
+        """INSERT INTO year_candidates(track_id, year, source, artist, title, release, score, ext_id, url, styles)
+           VALUES(?,?,?,?,?,?,?,?,?,?)""",
         [(track_id, c["year"], c["source"], c.get("artist"), c.get("title"), c.get("release"),
-          c.get("score"), c.get("ext_id"), c.get("url")) for c in cands])
+          c.get("score"), c.get("ext_id"), c.get("url"),
+          json.dumps(c["styles"], ensure_ascii=False) if c.get("styles") else None) for c in cands])
     if commit:
         conn.commit()
 

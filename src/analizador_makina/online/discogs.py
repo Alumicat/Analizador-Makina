@@ -9,8 +9,9 @@ API = "https://api.discogs.com"
 TOKEN_PAGE = "https://www.discogs.com/settings/developers"
 
 
-def _headers(token: str) -> dict:
-    return {"Authorization": f"Discogs token={token.strip()}"}
+def _headers(token: str | None) -> dict:
+    # sin token se consulta sin autenticar (Discogs lo permite para fichas, con menos cupo)
+    return {"Authorization": f"Discogs token={token.strip()}"} if token and token.strip() else {}
 
 
 def check_identity(client: Client, token: str) -> tuple[str, str, str]:
@@ -53,6 +54,11 @@ def release(client: Client, token: str, release_id: int) -> dict:
                                headers=_headers(token), cache=f"discogs:release:{release_id}")
 
 
+def master(client: Client, token: str | None, master_id: int) -> dict:
+    return client.request_json("GET", f"{API}/masters/{master_id}", limiter=DISCOGS_LIMIT,
+                               headers=_headers(token), cache=f"discogs:master:{master_id}")
+
+
 def parse_duration(s: str | None) -> float | None:
     if not s:
         return None
@@ -81,6 +87,7 @@ def candidates_from_search(results: list[dict]) -> list[dict]:
             "score": None, "ext_id": str(r.get("id")),
             "url": "https://www.discogs.com" + r["uri"] if str(r.get("uri", "")).startswith("/") else r.get("uri"),
             "release_id": r.get("id"),
+            "styles": list(r.get("style") or []) + list(r.get("genre") or []),
         })
     return out
 
