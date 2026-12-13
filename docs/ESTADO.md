@@ -59,24 +59,23 @@ selección con etiquetas (ID3/Vorbis/MP4, wav sin etiquetas, sin sobrescribir, p
 B9 género sugerido/confirmado, lista y estilos sin asignar en Ajustes · B10 host y código en avisos,
 límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente de reintento».
 
+## Publicado
+
+- **0.2.0**: etiqueta `v0.2.0` sobre 5a50b55, Release con .zip y .sha256 (creada por el usuario desde
+  la web; `release.yml` la completó).
+- **0.2.1**: etiqueta `v0.2.1` sobre 4ba443d (cambio visible: texto de la barra de reproducción sin tema).
+- Repositorio **público** desde el 13-12-2026. Comprobado: `releases/latest` sin credenciales devuelve
+  v0.2.1 con su .zip y su .sha256.
+- La sesión no puede crear etiquetas (el proxy lo impide): cada versión la etiqueta el usuario desde la
+  web (Releases → Draft a new release → etiqueta nueva sobre la rama → Publish).
+
 ## Pendiente
 
-1. **CI verde en este repositorio.** La primera ejecución puede fallar si falta `ACOUSTID_API_KEY`
-   (esperado). Relanzarla cuando el usuario confirme que ha creado el secreto.
-2. **Publicar 0.2.0**: la sesión no puede crear etiquetas (el proxy lo impide y no debe sortearse con la
-   CI). La etiqueta `v0.2.0` la crea el usuario (Releases → Draft a new release → etiqueta nueva sobre
-   la rama de trabajo → Publish); `release.yml` pasa pruebas y completa la Release con .zip, .sha256 y
-   notas. Comprobar la Release. CI en verde con el secreto correcto desde la ejecución 49105667592
-   (el primer valor del secreto era la clave de usuario de AcoustID, no la de aplicación).
-3. **Publicar 0.2.1** con un cambio trivial visible (previsto: el texto «Ningún tema» de la barra de
-   reproducción) y su sección en `CHANGELOG.md`; etiqueta `v0.2.1`.
-4. **Parte C — informe final al usuario**: qué probar en Windows en este orden: instalar la 0.2.0 a
-   mano; comprobar que siguen sus datos (biblioteca, escuchadas, comentarios, años manuales,
-   referencias, token de Discogs); hacer público el repositorio; actualizar a la 0.2.1 desde la app.
-   Incluir los hallazgos de B2 (no se pudo medir el acierto real sin su música; causa probable demostrada
-   por simulación: saturación del escalado con pocas referencias; otra posible: tipos de referencia
-   cambiados sin querer por el clic de la 0.1.0) y pedir la exportación de diagnóstico.
-5. **Añadidos de nombre e icono**: mencionados por el usuario, pero **su detalle no ha llegado a esta
-   sesión**. Pedírselo antes de implementar (¿nombre visible de la app/ejecutable? ¿icono del .exe y de
-   la ventana? ¿quién aporta el diseño y con qué licencia?).
-6. Sin hacer y sin pedir: fusión con `main` o PR (solo si el usuario lo pide).
+1. **Prueba del usuario en Windows** (en curso): 0.2.0 instalada a mano con sus datos; actualizar a la
+   0.2.1 desde la app y comprobar título, texto nuevo de la barra, datos intactos, carpeta
+   `AnalizadorMakina.anterior` y «Tienes la última versión (0.2.1)».
+2. **B2a con datos reales**: pedir al usuario «Reanalizar referencias» y la exportación de datos de
+   diagnóstico; medir con `python -m analizador_makina.cli diagnostico <zip>` y decidir.
+3. **Añadidos de nombre e icono**: mencionados por el usuario, pero su detalle no ha llegado a esta
+   sesión. Pedírselo antes de implementar.
+4. Sin hacer y sin pedir: fusión con `main` o PR (solo si el usuario lo pide).
