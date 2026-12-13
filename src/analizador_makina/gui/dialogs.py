@@ -26,7 +26,8 @@ class FirstRunDialog(QDialog):
         <p>Analiza tu música y muestra por tema el año, si es <b>melodía</b> o <b>vocal</b>, el BPM,
         el tono, la duración y la calidad.</p>
         <p><b>Tus archivos nunca se modifican:</b> no se mueven, no se renombran, no se borran y no se
-        les escriben etiquetas. Todo lo que la app descubre o corriges se guarda en su propia base de datos.</p>
+        les escriben etiquetas. Todo lo que la app descubre o corriges se guarda en su propia base de datos.
+        (Solo si tú lo pides, <i>Exportar selección</i> hace copias en otra carpeta con las etiquetas.)</p>
         <p><b>Cómo empezar:</b></p>
         <ol>
           <li>Pulsa <b>"Añadir carpeta"</b> y elige una carpeta de música.</li>
@@ -36,7 +37,8 @@ class FirstRunDialog(QDialog):
           <li>Recomendado: usa <b>Herramientas → Calibración</b> con 10-20 temas tuyos para que el
           detector de melodía/vocal aprenda tu criterio.</li>
         </ol>
-        <p>Nada sale de tu PC salvo las consultas a AcoustID, MusicBrainz y Discogs para buscar el año.</p>
+        <p>Nada sale de tu PC salvo las consultas a AcoustID, MusicBrainz y Discogs para buscar el año, y la
+        comprobación de actualizaciones en GitHub.</p>
         """)
         lay.addWidget(t, 1)
         ok = QPushButton("Empezar")

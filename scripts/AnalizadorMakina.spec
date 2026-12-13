@@ -21,7 +21,10 @@ a = Analysis(
     pathex=[SRC],
     binaries=[],
     datas=[(os.path.join(SRC, "analizador_makina", "models"), os.path.join("analizador_makina", "models"))],
-    hiddenimports=["analizador_makina._build_info", "PySide6.QtMultimedia"],
+    hiddenimports=["analizador_makina._build_info", "PySide6.QtMultimedia",
+                   # solo los usa Exportar selección (importación diferida)
+                   "mutagen", "mutagen.id3", "mutagen.flac", "mutagen.oggvorbis", "mutagen.oggopus",
+                   "mutagen.mp4"],
     hookspath=[],
     runtime_hooks=[],
     excludes=excludes,

@@ -5,7 +5,8 @@ y muestra por tema el **año**, si es **melodía o vocal**, el **BPM**, la **ton
 **calidad**.
 
 **Tus archivos nunca se tocan**: no se mueven, no se renombran, no se borran y no se les escriben etiquetas.
-Todo lo que la app descubre o corriges vive en su propia base de datos.
+Todo lo que la app descubre o corriges vive en su propia base de datos. La única excepción es voluntaria:
+**Exportar selección** hace **copias** en otra carpeta y, si lo marcas, escribe las etiquetas en esas copias.
 
 ---
 
@@ -17,7 +18,27 @@ Todo lo que la app descubre o corriges vive en su propia base de datos.
 2. Haz clic derecho sobre él → **Extraer todo…** → **Extraer**. (No lo abras desde dentro del .zip.)
 3. Entra en la carpeta `AnalizadorMakina` y haz doble clic en **AnalizadorMakina.exe**.
 
-No hace falta instalar nada ni ser administrador. Para quitarla, borra la carpeta.
+No hace falta instalar nada ni ser administrador. Para quitarla, borra la carpeta (tus datos están aparte,
+en `%APPDATA%\AnalizadorMakina`).
+
+### Actualizar a una versión nueva
+
+- Desde la 0.2.0 la app avisa sola al arrancar si hay una versión nueva (lo mira como mucho una vez al día y
+  sin retrasar el arranque; sin internet no dice nada). También con **Ayuda → Buscar actualizaciones** o
+  **Ajustes → Acerca de**.
+- Verás la versión nueva y sus novedades. **Actualizar ahora** la descarga, comprueba que el archivo es
+  exactamente el publicado (SHA-256), cierra la app, instala la nueva y la vuelve a abrir sola. **Más tarde**
+  no hace nada (se vuelve a ofrecer otro día).
+- La versión anterior se guarda en la carpeta `AnalizadorMakina.anterior`, junto a la de la app. Si la nueva
+  no pasa su autocomprobación al instalarse, se vuelve sola a la anterior y te lo dice.
+- **No se pierde nada**: la biblioteca, las escuchadas, los comentarios, las correcciones, los ajustes, el
+  modelo calibrado y las referencias están en `%APPDATA%\AnalizadorMakina`, y el token de Discogs en el
+  Administrador de credenciales de Windows; nada de eso está en la carpeta de la app. Antes de cambiar la
+  base de datos de versión se hace una copia en `%APPDATA%\AnalizadorMakina\copias_seguridad` (se guardan
+  las 5 últimas) y, si algo falla, se deshace.
+- A mano también vale: descarga el .zip nuevo de la página de versiones
+  (https://github.com/Alumicat/Analizador-Makina/releases), descomprímelo **sustituyendo** la carpeta antigua
+  (o en otra carpeta) y ábrelo. Tus datos aparecen igual.
 
 ### 2. Si Windows avisa ("Windows protegió su PC")
 
@@ -55,19 +76,55 @@ pregunta a quien te la pasó.
 |---|---|
 | ▶ | Reproduce el tema dentro de la app (también con doble clic en la fila). |
 | 📁 | Abre el Explorador con el archivo seleccionado. |
-| Escuchada | Casilla de un clic. Con varias filas seleccionadas, marca o desmarca todas. Se marca sola tras 15 s sonando (configurable). |
+| Escuchada | Casilla grande de un clic; marcada, la celda se pone verde. Con varias filas seleccionadas, marca o desmarca todas. Se marca sola tras 15 s sonando (configurable). |
 | Artista, Título | De la etiqueta o del nombre del archivo. Doble clic para corregir. |
 | Año | Doble clic para corregir. En el panel de detalle ves las candidatas online (la mejor arriba, con ★) y aceptas con un clic. |
-| Tipo | Melodía o Vocal. Un clic lo cambia. |
+| Tipo | Melodía, Vocal o **Dudoso** (el detector no lo tiene claro). Se corrige en el panel de detalle (selector **Cambiar tipo…**, con confirmación); un clic en la tabla no lo cambia. |
+| Prob. vocal | Probabilidad de vocal que da el detector. Entre 35 % y 65 % (configurable en Ajustes) el tema queda Dudoso. |
+| Género | Makina, Hardtrance, Hardcore u Otros (la lista se edita en **Ajustes → Géneros**). En gris y cursiva = **sugerido** a partir de Discogs/MusicBrainz o de la etiqueta; confírmalo en el detalle o elige otro con doble clic. Lo que eliges tú manda. |
 | BPM, Tono | Del análisis. Doble clic para corregir (el tono acepta `8A`, `Am`, `La menor`…). |
 | Comentario | Texto libre. Doble clic en la tabla o en el panel de detalle. |
-| Origen del año | Etiqueta, Online, Manual, **Revisar** (hay candidatas, elige tú) o **Sin identificar**. |
+| Origen del año | Etiqueta, Online, Manual, **Revisar** (hay candidatas, elige tú), **Sin identificar** o **Pendiente de reintento** (el servicio no respondió o no había red; se reintenta al volver a analizar la carpeta o con **Reintentar identificación**). |
 
 - Lo que corriges a mano aparece en **negrita** y **ningún análisis posterior lo cambia**.
 - Pasa el ratón por encima de un dato para ver **de dónde viene**.
 - Clic derecho en la cabecera para **mostrar u ocultar columnas**; arrastra los bordes para cambiar el ancho.
 - Los **filtros** se combinan; **Limpiar filtros** los quita todos.
 - **Archivo → Exportar a CSV** guarda lo que estás viendo (con los filtros aplicados). Se abre con Excel.
+- El tema que suena se resalta en la tabla (fondo amarillo, negrita y ▶). El botón **Ir al tema** de la
+  barra de reproducción lo encuentra aunque los filtros lo oculten (los quita y te avisa) o esté lejos.
+
+**Panel de detalle** (a la derecha): además de los datos con su origen y las candidatas de año:
+- **Tipo**: selector y **Cambiar tipo…** (pide confirmación; queda como dato manual).
+- **Género**: elegir y **Guardar**, o **Confirmar** el sugerido.
+- **Texto de búsqueda**: lo que se busca online (artista - título, ya sin número de pista). Si el nombre del
+  archivo engaña, corrígelo y pulsa **Buscar de nuevo**.
+- **Enlace de Discogs**: pega el enlace de la ficha correcta (`/release/…` o `/master/…`, con o sin texto
+  detrás del número) y pulsa **Usar**. Si el disco tiene varias pistas, propone la que más se parece al título
+  y te deja elegir; aplica año, artista, título y sello como **manual (Discogs)** (nada automático lo cambia)
+  y sugiere el género. Si la ficha es una reedición, te ofrece el año de la primera edición. Funciona también
+  sin conectar Discogs, aunque Discogs puede rechazar consultas sin token: entonces te lo dice.
+- **Reintentar identificación**: vuelve a buscar el año de ese tema. Para varios, clic derecho en la tabla;
+  para todos los sin identificar y pendientes, **Herramientas → Reintentar identificación…**.
+
+### Exportar selección (copias con etiquetas)
+
+Para llevarte temas a un USB o a tu programa de DJ con la información de la app:
+
+1. Selecciona los temas en la tabla y usa **Archivo → Exportar selección…** o clic derecho → **Exportar
+   selección**.
+2. Elige la carpeta de destino. La casilla **«Añadir la información de Analizador Makina como etiquetas…»**
+   viene marcada: escribe en las **copias** año, género, BPM, tonalidad (igual que en la tabla, p. ej. `8A`),
+   tipo y tu comentario. Desmárcala para copias idénticas al original.
+3. Verás el progreso (con **Cancelar**) y al final un resumen: copiados, con etiquetas y errores, con el botón
+   **Abrir carpeta de destino**.
+
+- Siempre **copia**, nunca mueve. Los originales no se modifican (hay una prueba automática que comprueba que
+  su contenido y su fecha quedan idénticos).
+- Nunca sobrescribe: si en el destino ya hay un archivo con ese nombre, la copia se llama `… (2).mp3`.
+- Etiquetas estándar de cada formato: ID3 en mp3, Vorbis en flac/ogg, MP4 en m4a. El tipo va en un campo
+  propio llamado `TIPO`. Los **WAV** se copian **sin etiquetas** (el formato no las admite de forma fiable) y
+  se avisa.
 - Si un archivo ya no está en su sitio, el tema queda como **No encontrado** sin perder nada; si añades la
   carpeta nueva y la analizas, se recupera solo (escuchada, comentarios y correcciones incluidos).
 - Quitar una carpeta de la lista **no borra** sus datos ni toca sus archivos.
@@ -126,6 +183,18 @@ predice con un modelo entrenado sin él (y sin sus copias: mismo contenido, mism
 artista y título), y el umbral se elige sin mirar ese tema. Por eso es una estimación honesta, aunque con
 pocos temas varía mucho.
 
+Novedades de la 0.2.0:
+- Cada tema se analiza en **6 ventanas de 15 s**. La calibración compara dos formas de decidir (media de las
+  ventanas o mediana de la probabilidad de cada ventana), con esa misma validación honesta, y elige la mejor.
+  Las referencias analizadas con la 0.1.0 se pueden **Reanalizar** para usar las ventanas.
+- Muestra cómo quedaría **el resto de tu biblioteca** con el modelo propuesto. Si casi todo cae a un lado,
+  desconfía: revisa los tipos de tus referencias y añade temas de las carpetas que salen mal.
+- Avisa si hay **pocas referencias**: con menos de 10 de cada tipo el detector puede irse a un lado en
+  carpetas nuevas. Lo ideal son 20 o más de cada tipo, variadas.
+- **Exportar datos de diagnóstico (sin audio)**: un .zip con lo que mide el detector en cada ventana, tu tipo
+  verificado, la predicción y la probabilidad, con identificadores anónimos. **No** lleva audio, rutas ni
+  nombres. Sirve para que quien mantiene la app mida el acierto con tus datos sin tener tu música.
+
 Lo que la calibración **no** hace: no mejora la identificación del año. Con menos de 20 temas el resultado
 es orientativo. Los ajustes son solo tuyos (se guardan en tu carpeta de datos).
 
@@ -143,7 +212,10 @@ mensaje a quien te pasó la app. Los datos de la app están en `%APPDATA%\Analiz
 ### 10. Privacidad
 
 Nada sale de tu PC salvo las consultas para buscar el año: **AcoustID** (huella acústica del tema),
-**MusicBrainz** (artista y título) y **Discogs** (artista y título, solo si lo conectas). Sin telemetría.
+**MusicBrainz** (artista y título) y **Discogs** (artista y título, o el enlace que pegues). Para las
+actualizaciones se consulta **GitHub** (solo «¿cuál es la última versión?», sin enviar nada tuyo; se puede
+desactivar en Ajustes). Sin telemetría. Las consultas se identifican como
+`AnalizadorMakina/<versión> (https://github.com/Alumicat/Analizador-Makina)`, como piden esos servicios.
 
 ---
 
@@ -188,6 +260,12 @@ src/analizador_makina/   código (core sin Qt + gui/ con PySide6)
   tempo.py, musical_key.py, vocal.py, analysis.py   análisis de audio por fragmentos
   online/                AcoustID, MusicBrainz, Discogs, límites, reintentos, identificación
   calibration.py, cli.py, app.py (--selftest)
+  migrations.py          esquema versionado de la base de datos: copia previa (5 últimas) y reversión
+  genres.py              género sugerido, mapa de estilos y estilos sin asignar
+  discogs_link.py        enlace manual de Discogs (release/master)
+  diagnostics.py         exportar datos de diagnóstico del detector (sin audio ni rutas)
+  export.py              Exportar selección: copias + etiquetas (ÚNICO módulo que importa mutagen)
+  updater.py             actualizaciones desde las Releases de GitHub y ayudante de instalación
   models/yamnet.onnx     YAMNet convertido (scripts/build_yamnet_onnx.py), verificado contra TensorFlow
 tests/                   pruebas (pytest)
 scripts/build_exe.ps1    genera el .zip portable (PyInstaller modo carpeta + ffmpeg + fpcalc)
@@ -206,6 +284,11 @@ extracción de artista/título, plegado de BPM, identidad tras mover/reetiquetar
 identificación con respuestas simuladas, caída de un proceso de análisis, pausa/cancelación/reanudación,
 calibración, validación por temas enteros sin fugas entre duplicados, panel Revisar (uno y en bloque),
 asistente de Discogs (portapapeles, validación, revalidación, migración del token) e interfaz sin pantalla.
+Desde la 0.2.0: migración de una base de datos de la 0.1.0 con datos de ejemplo sin perder ningún campo,
+simulación completa de una actualización (con reversión si falla la autocomprobación y con archivos
+bloqueados), exportación (originales con el mismo hash y fecha; etiquetas leídas de vuelta en cada formato),
+números de pista en 20 nombres de ejemplo, límites de peticiones que cuentan reintentos y Retry-After, y una
+regresión del detector que reproduce el fallo de «todo a un lado» con pocas referencias.
 En Windows se prueba además el Administrador de credenciales real.
 
 ### Compilación
@@ -216,6 +299,12 @@ real y reproducción de los 5 formatos) y deja el `.zip` como artefacto descarga
 La clave de AcoustID entra desde el secreto `ACOUSTID_API_KEY`; nunca está en el código.
 
 En un Windows con Python 3.13: `powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1`.
+
+**Publicar una versión**: sube `__version__` en `src/analizador_makina/__init__.py`, añade su sección en
+`CHANGELOG.md` y sube una etiqueta `vX.Y.Z`. `.github/workflows/release.yml` comprueba que la etiqueta
+coincide con la versión, pasa las pruebas en Linux y Windows, genera el paquete, ejecuta `--selftest` y crea
+la Release con el `.zip`, su `.sha256` y las notas de `CHANGELOG.md`. El actualizador de la app solo puede
+descargarla si el repositorio es **público**.
 
 ### Fase 1 (prototipo por línea de comandos)
 
@@ -244,5 +333,9 @@ conectado en la app.
 
 ## Licencia
 
-Analizador Makina se distribuye con licencia **MIT** (archivo `LICENSE`). Los componentes de terceros
-(YAMNet, FFmpeg, fpcalc, Qt/PySide6, tinytag y demás) mantienen las suyas: ver `THIRD_PARTY.md`.
+Analizador Makina es software libre con licencia **GNU GPL v3** (archivo `LICENSE`): puedes usarlo,
+estudiarlo, modificarlo y redistribuirlo, y si distribuyes una versión modificada debe seguir siendo GPL-3.0
+y con su código fuente. El motivo de la GPL es que la exportación escribe etiquetas con **mutagen**
+(GPL); mutagen se usa solo en el módulo de exportación y solo sobre las copias. El análisis sigue usando
+tinytag, que solo lee. Los componentes de terceros (YAMNet, FFmpeg, fpcalc, Qt/PySide6, tinytag, mutagen y
+demás) mantienen sus licencias: ver `THIRD_PARTY.md`.

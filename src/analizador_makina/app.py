@@ -139,10 +139,14 @@ def selftest() -> dict:
             p.stop()
         return out
 
-    try:
-        checks["reproduccion_info"] = {"ok": True, "detail": _playback(), "informativo": True}
-    except Exception as e:  # noqa: BLE001
-        checks["reproduccion_info"] = {"ok": True, "detail": f"no se pudo medir: {e}", "informativo": True}
+    if os.environ.get("ANALIZADOR_SELFTEST_QUIET"):
+        checks["reproduccion_info"] = {"ok": True, "detail": "omitido (comprobación tras actualizar)",
+                                       "informativo": True}
+    else:
+        try:
+            checks["reproduccion_info"] = {"ok": True, "detail": _playback(), "informativo": True}
+        except Exception as e:  # noqa: BLE001
+            checks["reproduccion_info"] = {"ok": True, "detail": f"no se pudo medir: {e}", "informativo": True}
     res["ok"] = all(c["ok"] for c in checks.values())
     return res
 
@@ -152,11 +156,16 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="AnalizadorMakina")
     p.add_argument("--selftest", action="store_true", help="autocomprobación sin ventana")
     p.add_argument("--selftest-out", default=None, help="archivo JSON con el resultado")
+    p.add_argument("--aplicar-actualizacion", action="store_true", help=argparse.SUPPRESS)
     args, _ = p.parse_known_args(argv)
 
     from . import errorlog
 
     log = errorlog.setup()
+    if args.aplicar_actualizacion:
+        from . import updater
+
+        sys.exit(updater.helper_main(sys.argv[1:] if argv is None else argv))
     if args.selftest:
         res = selftest()
         text = json.dumps(res, indent=2, ensure_ascii=False)

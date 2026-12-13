@@ -41,7 +41,7 @@ Garantías en el build:
   con la versión exacta de ffmpeg, el enlace al commit de su código fuente, la configuración usada y los
   enlaces al código de Chromaprint 1.5.1 y FFmpeg 4.4.1.
 - Se usan como programas separados (se invocan por línea de comandos, no se enlazan con la aplicación), así
-  que la licencia MIT del proyecto no se ve afectada; quien reciba el .zip puede sustituir los .exe.
+  y quien reciba el .zip puede sustituirlos por otra compilación.
 - Limitación: BtbN publica `latest` cada día, así que la versión exacta de ffmpeg cambia entre builds; por eso
   se registra en `FUENTES_FFMPEG_FPCALC.txt` en cada paquete.
 
@@ -51,20 +51,24 @@ Garantías en el build:
 |---|---|---|
 | Python 3.13 (intérprete incluido por PyInstaller) | PSF License | |
 | PySide6 / Qt 6 (Essentials + Addons) | LGPL v3 | Enlazado dinámicamente (DLL separadas en el paquete); se pueden sustituir. Qt Multimedia usa su propio FFmpeg LGPL. |
-| tinytag 2.3.2 | MIT | Lectura de etiquetas; abre los archivos en modo `rb` (solo lectura). Sustituye a mutagen (GPL). |
+| tinytag 2.3.2 | MIT | Lectura de etiquetas en el análisis; abre los archivos en modo `rb` (solo lectura) y no puede escribir. |
+| mutagen 1.48.1 | GPL 2.0 o posterior | **Solo** en `export.py` (Exportar selección), para escribir etiquetas en las **copias**. Ningún otro módulo lo importa (hay una prueba que lo comprueba). Su licencia GPL es el motivo de que el proyecto sea GPL-3.0. |
 | onnxruntime | MIT | |
 | numpy | BSD-3-Clause | |
 | scipy | BSD-3-Clause | |
 | requests | Apache 2.0 | dependencias: urllib3 (MIT), idna (BSD-3), charset-normalizer (MIT), certifi (MPL 2.0) |
 | PyInstaller (solo para compilar) | GPL 2.0 con excepción de bootloader | La excepción permite distribuir el ejecutable con cualquier licencia. |
 
-Todas las licencias anteriores son compatibles con distribuir Analizador Makina bajo **MIT** (archivo
-`LICENSE`). Ya no se usa ningún componente GPL dentro del paquete.
+Analizador Makina se distribuye bajo **GPL-3.0** (archivo `LICENSE`, texto oficial de la FSF), porque el
+paquete incluye mutagen (GPL 2.0 o posterior). Todas las licencias anteriores son compatibles con
+distribuir el conjunto bajo GPL-3.0: Apache 2.0, MIT, BSD, PSF, MPL 2.0 y LGPL v3 lo son con la GPL v3.
+El código fuente completo está en https://github.com/Alumicat/Analizador-Makina.
 
 ## Servicios online consultados
 
 | Servicio | Datos enviados | Condiciones |
 |---|---|---|
+| GitHub (api.github.com, github.com) | nada propio: solo se consulta la última versión publicada y se descarga el paquete | Una consulta como mucho cada 24 h (desactivable en Ajustes) o al pulsar «Buscar actualizaciones». |
 | AcoustID (api.acoustid.org) | huella acústica y duración | Servicio gratuito para uso no comercial; clave de aplicación propia. |
 | MusicBrainz (musicbrainz.org) | artista y título | Datos principales CC0. Máx. 1 petición/s con User-Agent identificativo. |
 | Discogs (api.discogs.com) | artista y título, con el token personal del usuario (sin clave de aplicación embebida ni OAuth) | Condiciones de la API de Discogs; ~60 peticiones/min autenticado. |

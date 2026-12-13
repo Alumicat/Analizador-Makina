@@ -108,6 +108,9 @@ Copy-Item "bin\FUENTES_FFMPEG_FPCALC.txt" "$App\bin\" -Force
 Copy-Item "LICENSE" "$App\LICENSE.txt" -Force
 Copy-Item "README.md" "$App\LEEME.md" -Force
 Copy-Item "THIRD_PARTY.md" "$App\" -Force
+if (Test-Path "CHANGELOG.md") { Copy-Item "CHANGELOG.md" "$App\NOVEDADES.md" -Force }
+# La versión instalada (la lee el actualizador para el informe de resultado)
+[System.IO.File]::WriteAllText((Join-Path (Resolve-Path $App) "VERSION.txt"), $version)
 
 # La clave no se queda en el árbol de trabajo
 Remove-Item $buildInfo -Force
@@ -125,4 +128,8 @@ if (-not $SkipSelftest) {
 $zip = "dist\AnalizadorMakina-$version-windows.zip"
 Compress-Archive -Path $App -DestinationPath $zip -Force
 $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
-Write-Host "Paquete listo: $zip ($size MB)"
+# SHA-256 del paquete (formato de sha256sum: "huella  nombre"); el actualizador lo comprueba
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+$shaLine = "$hash  $(Split-Path $zip -Leaf)`n"
+[System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist") "$(Split-Path $zip -Leaf).sha256"), $shaLine)
+Write-Host "Paquete listo: $zip ($size MB) SHA-256 $hash"

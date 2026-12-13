@@ -1,0 +1,87 @@
+name: Publicar versión
+
+# Al subir una etiqueta v* (p. ej. v0.2.0): pruebas en Linux y Windows, paquete,
+# autocomprobación del .exe y Release con el .zip, su SHA-256 y las notas en español.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  comprobar-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: La etiqueta coincide con __version__ y hay notas en CHANGELOG.md
+        run: |
+          VER=$(python3 -c "import sys; sys.path.insert(0,'src'); import analizador_makina as a; print(a.__version__)")
+          test "v$VER" = "$GITHUB_REF_NAME" || { echo "Etiqueta $GITHUB_REF_NAME ≠ versión v$VER"; exit 1; }
+          python3 scripts/release_notes.py "$VER" > /dev/null
+
+  pruebas-linux:
+    needs: comprobar-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Dependencias del sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libchromaprint-tools libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -v
+
+  windows:
+    needs: comprobar-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - name: Descargar ffmpeg y fpcalc
+        shell: pwsh
+        run: ./scripts/build_exe.ps1 -OnlyTools
+      - name: Pruebas en Windows
+        run: python -m pytest -v
+      - name: Generar paquete y autocomprobación del .exe
+        shell: pwsh
+        env:
+          ACOUSTID_API_KEY: ${{ secrets.ACOUSTID_API_KEY }}
+        run: ./scripts/build_exe.ps1 -SkipDownload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paquete
+          path: |
+            dist/AnalizadorMakina-*-windows.zip
+            dist/AnalizadorMakina-*-windows.zip.sha256
+          retention-days: 7
+
+  publicar:
+    needs: [pruebas-linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: paquete
+          path: dist
+      - name: Comprobar el SHA-256
+        run: cd dist && sha256sum -c *.sha256
+      - name: Crear la Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          python3 scripts/release_notes.py "$VER" > notas.md
+          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 \
+            --title "Analizador Makina $VER" --notes-file notas.md --verify-tag

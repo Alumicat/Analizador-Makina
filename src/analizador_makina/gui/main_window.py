@@ -9,11 +9,12 @@ from PySide6.QtCore import QByteArray, QModelIndex, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDockWidget, QFileDialog,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
-                               QMenu, QMessageBox, QProgressBar, QPushButton, QSpinBox, QTableView,
-                               QVBoxLayout, QWidget)
+                               QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox,
+                               QTableView, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, config as config_mod, db, discogs_account, library, platform_utils, review
 from ..musical_key import ALL_CAMELOT, camelot_name
+from .delegates import GenreDelegate, ListenedDelegate
 from .detail_panel import DetailPanel
 from .dialogs import CalibrationDialog, FirstRunDialog, SettingsDialog, copy_error_report
 from .discogs_wizard import ConnectDiscogsDialog, IdentityWorker
@@ -51,7 +52,7 @@ class MainWindow(QMainWindow):
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(22)
+        self.table.verticalHeader().setDefaultSectionSize(30)   # cabe la casilla de 24 px
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         hh = self.table.horizontalHeader()
@@ -61,6 +62,8 @@ class MainWindow(QMainWindow):
         for i, c in enumerate(COLUMNS):
             self.table.setColumnWidth(i, int(self.cfg.column_widths.get(c.key, c.width)))
             self.table.setColumnHidden(i, c.key in self.cfg.hidden_columns)
+        self.table.setItemDelegateForColumn(COL["listened"], ListenedDelegate(self.table))
+        self.table.setItemDelegateForColumn(COL["genre"], GenreDelegate(lambda: list(self.cfg.genres), self.table))
         self.table.clicked.connect(self._cell_clicked)
         self.table.doubleClicked.connect(self._cell_double_clicked)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -79,12 +82,15 @@ class MainWindow(QMainWindow):
         self.player = PlayerBar(self.cfg.listened_seconds, self.cfg.volume)
         self.player.listened_reached.connect(self._auto_listened)
         self.player.error.connect(lambda m: QMessageBox.warning(self, APP_NAME, m))
+        self.player.track_started.connect(self.model.set_playing)
+        self.player.track_stopped.connect(lambda: self.model.set_playing(None))
+        self.player.goto_requested.connect(self.goto_playing)
         cl.addWidget(self.player)
         self.setCentralWidget(central)
 
         # --- paneles
         self._build_folder_dock()
-        self.detail = DetailPanel(self.conn)
+        self.detail = DetailPanel(self.conn, self.cfg)
         self.detail.changed.connect(self._track_changed)
         self.detail.play_requested.connect(self.play)
         self.detail.open_requested.connect(self.open_folder_of)
@@ -92,8 +98,11 @@ class MainWindow(QMainWindow):
         self.detail.reidentify_requested.connect(lambda tid: self.reidentify([tid]))
         d = QDockWidget("Detalle", self)
         d.setObjectName("detalle")
-        d.setWidget(self.detail)
-        d.setMinimumWidth(330)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.detail)
+        d.setWidget(scroll)
+        d.setMinimumWidth(360)
         self.addDockWidget(Qt.RightDockWidgetArea, d)
 
         self._build_discogs_banner(cl)
@@ -120,6 +129,7 @@ class MainWindow(QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&Archivo")
         m.addAction("Añadir carpeta...", self.add_folder)
+        m.addAction("Exportar selección (copias con etiquetas)...", lambda: self.export_selection(self.selected_ids()))
         m.addAction("Exportar a CSV lo que se ve...", self.export_csv)
         m.addSeparator()
         m.addAction("Abrir carpeta de datos", lambda: platform_utils.open_folder(platform_utils.data_dir()))
@@ -131,11 +141,13 @@ class MainWindow(QMainWindow):
         h.addAction("Calibración...", self.open_calibration)
         h.addAction("Ajustes...", self.open_settings)
         h.addAction("Conectar Discogs...", self.open_discogs_wizard)
-        h.addAction("Reintentar identificación de años pendientes", self.retry_identification)
+        h.addAction("Reintentar identificación de todos los sin identificar y pendientes",
+                    self.retry_identification)
         h.addSeparator()
         h.addAction("Copiar informe de errores", lambda: copy_error_report(self, self._report_extra()))
         a = mb.addMenu("A&yuda")
         a.addAction("Conectar Discogs...", self.open_discogs_wizard)
+        a.addAction("Buscar actualizaciones", lambda: self.check_updates(manual=True))
         a.addAction("Acerca de", self.about)
 
     def _build_discogs_banner(self, layout):
@@ -230,7 +242,9 @@ class MainWindow(QMainWindow):
             s.setValue(1899)
             s.setFixedWidth(70)
         self.f_type = QComboBox()
-        self.f_type.addItems(["Tipo: todos", "Melodía", "Vocal", "Sin clasificar"])
+        self.f_type.addItems(["Tipo: todos", "Melodía", "Vocal", "Dudoso", "Sin clasificar"])
+        self.f_genre = QComboBox()
+        self._fill_genre_filter()
         self.f_listened = QComboBox()
         self.f_listened.addItems(["Escuchada: todas", "Escuchadas", "No escuchadas"])
         self.f_bmin, self.f_bmax = QSpinBox(), QSpinBox()
@@ -249,7 +263,7 @@ class MainWindow(QMainWindow):
             self.f_ext.addItem(e.upper(), e)
         self.f_ystat = QComboBox()
         for label, val in (("Año: todos", None), ("Sin identificar", "unidentified"), ("Revisar", "review"),
-                           ("Pendiente", "pending"), ("Manual", "manual")):
+                           ("Pendiente de reintento", "retry"), ("Pendiente", "pending"), ("Manual", "manual")):
             self.f_ystat.addItem(label, val)
         self.f_cmode = QComboBox()
         for label, val in (("Comentario: da igual", "any"), ("Con comentario", "with"),
@@ -286,7 +300,8 @@ class MainWindow(QMainWindow):
         g.addWidget(self.f_ctext, 1, 4)
         g.addWidget(self.f_missing, 1, 5)
         g.addWidget(self.f_ref, 1, 6)
-        g.addWidget(self.lbl_folder_filter, 0, 7)
+        g.addWidget(self.f_genre, 0, 7)
+        g.addWidget(self.lbl_folder_filter, 0, 8)
         g.addWidget(b_clear, 1, 7)
         self._folder_filter: str | None = None
         self._filter_timer = QTimer(self)
@@ -297,12 +312,25 @@ class MainWindow(QMainWindow):
             wdg.textChanged.connect(lambda _=None: self._filter_timer.start())
         for wdg in (self.f_ymin, self.f_ymax, self.f_bmin, self.f_bmax):
             wdg.valueChanged.connect(lambda _=None: self._filter_timer.start())
-        for wdg in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode):
+        for wdg in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode, self.f_genre):
             wdg.currentIndexChanged.connect(lambda _=None: self._filter_timer.start())
         self.f_cmode.currentIndexChanged.connect(lambda _=None: self.f_ctext.setEnabled(self.f_cmode.currentData() == "contains"))
         self.f_missing.toggled.connect(lambda _=None: self._filter_timer.start())
         self.f_ref.toggled.connect(lambda _=None: self._filter_timer.start())
         return w
+
+    def _fill_genre_filter(self):
+        cur = self.f_genre.currentData() if self.f_genre.count() else None
+        self.f_genre.blockSignals(True)
+        self.f_genre.clear()
+        self.f_genre.addItem("Género: todos", None)
+        for g in self.cfg.genres:
+            self.f_genre.addItem(g, g)
+        self.f_genre.addItem("Sin género", "none")
+        self.f_genre.addItem("Solo sugeridos sin confirmar", "suggested")
+        i = self.f_genre.findData(cur)
+        self.f_genre.setCurrentIndex(max(i, 0))
+        self.f_genre.blockSignals(False)
 
     # ------------------------------------------------------------------ filtros
     def apply_filters(self):
@@ -310,7 +338,9 @@ class MainWindow(QMainWindow):
             text=self.f_text.text().strip(),
             year_min=self.f_ymin.value() if self.f_ymin.value() > 1899 else None,
             year_max=self.f_ymax.value() if self.f_ymax.value() > 1899 else None,
-            vtype={1: "melodia", 2: "vocal", 3: "none"}.get(self.f_type.currentIndex()),
+            vtype={1: "melodia", 2: "vocal", 3: "dudoso", 4: "none"}.get(self.f_type.currentIndex()),
+            genre=self.f_genre.currentData() if self.f_genre.currentData() != "suggested" else None,
+            genre_suggested=self.f_genre.currentData() == "suggested",
             listened={1: True, 2: False}.get(self.f_listened.currentIndex()),
             bpm_min=self.f_bmin.value() or None,
             bpm_max=self.f_bmax.value() or None,
@@ -329,7 +359,7 @@ class MainWindow(QMainWindow):
     def clear_filters(self):
         widgets = (self.f_text, self.f_ctext, self.f_ymin, self.f_ymax, self.f_bmin, self.f_bmax,
                    self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode,
-                   self.f_missing, self.f_ref)
+                   self.f_missing, self.f_ref, self.f_genre)
         for w in widgets:
             w.blockSignals(True)
         self.f_text.clear()
@@ -338,7 +368,7 @@ class MainWindow(QMainWindow):
         self.f_ymax.setValue(1899)
         self.f_bmin.setValue(0)
         self.f_bmax.setValue(0)
-        for c in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode):
+        for c in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode, self.f_genre):
             c.setCurrentIndex(0)
         self.f_missing.setChecked(True)
         self.f_ref.setChecked(False)
@@ -388,11 +418,7 @@ class MainWindow(QMainWindow):
             for tid in ids:
                 self.model.refresh_track(tid)
                 self._listened_changed_by_user(tid, new_val)
-        elif key == "vtype":
-            cur = t["vtype"]
-            new = "vocal" if cur == "melodia" else "melodia"
-            db.set_field(self.conn, t["id"], "vtype", new, "manual")
-            self._track_changed(t["id"])
+        # B1: un clic en Tipo no hace nada; el tipo se corrige en el panel de detalle
 
     def _cell_double_clicked(self, index: QModelIndex):
         if not COLUMNS[index.column()].editable:
@@ -424,12 +450,11 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(f"Marcar como escuchada ({len(ids)})", lambda: self._set_listened(ids, True))
         m.addAction(f"Marcar como no escuchada ({len(ids)})", lambda: self._set_listened(ids, False))
-        tm = m.addMenu("Tipo")
-        tm.addAction("Melodía", lambda: self._set_type(ids, "melodia"))
-        tm.addAction("Vocal", lambda: self._set_type(ids, "vocal"))
+        m.addSeparator()
+        m.addAction(f"Exportar selección ({len(ids)})...", lambda: self.export_selection(ids))
         m.addSeparator()
         m.addAction("Reanalizar", lambda: self.reanalyze(ids))
-        m.addAction("Reintentar año online", lambda: self.reidentify(ids))
+        m.addAction(f"Reintentar identificación ({len(ids)})", lambda: self.reidentify(ids))
         n_rev = sum(1 for tid in ids if (db.get_track(self.conn, tid) or {"year_status": None})["year_status"] == "review")
         a = m.addAction(f"✔ Aceptar la mejor candidata de año ({n_rev})", lambda: self.accept_best(ids))
         a.setEnabled(n_rev > 0)
@@ -457,19 +482,29 @@ class MainWindow(QMainWindow):
         self._review_dialog = dlg
         dlg.show()
 
-    def select_track(self, tid: int):
+    def select_track(self, tid: int) -> bool:
+        """Selecciona el tema y lo centra en la vista. Si los filtros lo ocultan, se
+        limpian (avisando). Devuelve True si se quitaron filtros."""
         row = self.model.index_by_id.get(tid)
         if row is None:
-            return
+            return False
+        cleared = False
         pidx = self.proxy.mapFromSource(self.model.index(row, COL["artist"]))
         if not pidx.isValid():      # oculto por los filtros: se limpian
             self.clear_filters()
+            cleared = True
             pidx = self.proxy.mapFromSource(self.model.index(row, COL["artist"]))
         if pidx.isValid():
             self.table.selectRow(pidx.row())
-            self.table.scrollTo(pidx)
+            self.table.scrollTo(pidx, QAbstractItemView.PositionAtCenter)
+            self.table.setFocus()
         self.detail.show_track(tid)
         self.raise_()
+        return cleared
+
+    def goto_playing(self, tid: int):
+        if self.select_track(tid):
+            self.statusBar().showMessage("Los filtros ocultaban el tema que suena: se han quitado", 8000)
 
     def _update_review_action(self):
         n = self.conn.execute("SELECT COUNT(*) FROM tracks WHERE year_status='review' AND status!='not_found' "
@@ -487,11 +522,6 @@ class MainWindow(QMainWindow):
             self.player.user_marked(tid)
         else:
             self.player.user_unmarked(tid)
-
-    def _set_type(self, ids, vt):
-        for tid in ids:
-            db.set_field(self.conn, tid, "vtype", vt, "manual")
-            self.model.refresh_track(tid)
 
     def _track_changed(self, tid):
         self.model.refresh_track(tid)
@@ -541,9 +571,16 @@ class MainWindow(QMainWindow):
         self.start_identification()
 
     def retry_identification(self):
+        """Todos los 'sin identificar' y 'pendiente de reintento' (los manuales no se tocan)."""
+        ids = [r["id"] for r in self.conn.execute(
+            "SELECT id FROM tracks WHERE status='ok' AND analyzed=1 AND year_status IN ('unidentified','retry') "
+            "AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')")]
         self.conn.execute("UPDATE queue SET state='pending', next_try=0, attempts=0 "
                           "WHERE task='identify' AND state IN ('pending','error')")
         self.conn.commit()
+        if ids:
+            db.enqueue(self.conn, ids, "identify", force=True, priority=3)
+        self.statusBar().showMessage(f"Reintentando la identificación de {len(ids)} temas", 8000)
         self.start_identification()
 
     # ------------------------------------------------------------------ carpetas
@@ -723,7 +760,37 @@ class MainWindow(QMainWindow):
         if self.identify_worker and self.identify_worker.isRunning():
             self.identify_worker.stop()
 
+    def check_updates(self, manual: bool = False):
+        from .update_dialog import CheckWorker
+
+        if getattr(self, "_check_worker", None) is not None and self._check_worker.isRunning():
+            return
+        self._check_worker = w = CheckWorker(self.cfg, manual, self)
+        w.found.connect(lambda rel: self._update_found(rel, manual))
+        w.failed.connect(lambda msg: QMessageBox.information(
+            self, APP_NAME, f"No se pudo comprobar si hay actualizaciones:\n{msg}"))
+        if manual:
+            self.statusBar().showMessage("Buscando actualizaciones...", 5000)
+        w.start()
+
+    def _update_found(self, rel, manual: bool):
+        from .update_dialog import UpdateDialog, start_update
+
+        if rel is None:
+            if manual:
+                QMessageBox.information(self, APP_NAME, f"Tienes la última versión ({__version__}).")
+            return
+        if UpdateDialog(rel, self).exec():
+            start_update(self, rel)
+
     def _startup(self):
+        from .. import updater
+        from .update_dialog import show_result_if_any
+
+        updater.cleanup_staging()
+        show_result_if_any(self)
+        if self.cfg.check_updates:
+            QTimer.singleShot(3000, self.check_updates)     # sin bloquear el arranque; máx. 1 vez cada 24 h
         discogs_account.migrate_plaintext(self.cfg)
         if not self.cfg.first_run_done:
             FirstRunDialog(self.cfg, self).exec()
@@ -794,6 +861,7 @@ class MainWindow(QMainWindow):
     def open_calibration(self):
         dlg = CalibrationDialog(self.conn, self.cfg, self)
         dlg.analyze_requested.connect(lambda: self.start_analysis(None))
+        dlg.reanalyze_requested.connect(self.reanalyze)
         dlg.data_changed.connect(self._track_changed)
         dlg.settings_changed.connect(self._settings_changed)
         if self.analysis_worker:
@@ -801,16 +869,25 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
     def open_settings(self):
-        dlg = SettingsDialog(self.cfg, self)
+        dlg = SettingsDialog(self.cfg, self, conn=self.conn)
         dlg.recompute_needed.connect(self._settings_changed)
+        dlg.check_updates_requested.connect(lambda: self.check_updates(manual=True))
         if dlg.exec():
             self.player.set_listened_seconds(self.cfg.listened_seconds)
+            self._fill_genre_filter()
+            self.model.reload()
+            self.apply_filters()
 
     def _settings_changed(self):
         library.recompute_from_analysis(self.conn, self.cfg, library.load_classifier())
         self.model.reload()
         self.apply_filters()
         self._update_model_banner()
+
+    def export_selection(self, ids):
+        from .export_dialog import run_export
+
+        run_export(self, self.conn, self.cfg, ids)
 
     def export_csv(self):
         path, _ = QFileDialog.getSaveFileName(self, "Exportar a CSV", "analizador_makina.csv", "CSV (*.csv)")
@@ -842,15 +919,16 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Exportados {self.proxy.rowCount()} temas a {path}", 10000)
 
     def about(self):
-        QMessageBox.about(self, APP_NAME, f"<b>{APP_NAME} {__version__}</b><br>Analiza tu biblioteca sin tocar "
-                          "nunca los archivos.<br><br>Detección de voz: YAMNet (Google, Apache 2.0).<br>"
-                          "Huella acústica: Chromaprint/AcoustID. Datos: MusicBrainz y Discogs.<br>"
-                          f"Datos del usuario en: {platform_utils.data_dir()}")
+        dlg = SettingsDialog(self.cfg, self, conn=self.conn, tab="about")
+        dlg.recompute_needed.connect(self._settings_changed)
+        dlg.check_updates_requested.connect(lambda: self.check_updates(manual=True))
+        dlg.exec()
 
     def _report_extra(self) -> dict:
         n = self.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
         clf = library.load_classifier()
-        return {"Temas en biblioteca": n,
+        return {"Versión": __version__,
+                "Temas en biblioteca": n,
                 "Pendientes de análisis": db.count_pending(self.conn, "analyze"),
                 "Pendientes de año": db.count_pending(self.conn, "identify"),
                 "Detector de voz": clf.description if clf else "sin entrenar",
