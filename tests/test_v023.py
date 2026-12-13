@@ -142,3 +142,105 @@ def test_todas_las_carpetas(qapp, tmp_path, monkeypatch):
     lst.setCurrentRow(1)
     assert w._selected_folder() == lst.item(1).text()
     w.close()
+
+
+# ------------------------------------------------------------------ reintentos HTTP
+class _Resp503:
+    status_code = 503
+    text = ""
+
+    def __init__(self, retry_after):
+        self.headers = {"Retry-After": retry_after} if retry_after is not None else {}
+
+    def json(self):
+        return {}
+
+
+class _Always503:
+    headers = {}
+
+    def __init__(self, retry_after="1"):
+        self.retry_after = retry_after
+        self.calls = 0
+
+    def request(self, *a, **k):
+        self.calls += 1
+        return _Resp503(self.retry_after)
+
+
+class _RecLimiter:
+    def __init__(self):
+        self.pauses = []
+
+    def wait(self):
+        pass
+
+    def pause(self, s):
+        self.pauses.append(s)
+
+
+def _client(session, **kw):
+    from analizador_makina.online import http
+    return http.Client(db.connect(library.db_path()), session=session, sleep=kw.pop("sleep", lambda s: None), **kw)
+
+
+def test_reintentos_espaciados_y_pausa_al_rendirse():
+    import pytest
+
+    from analizador_makina.online import http
+    lim = _RecLimiter()
+    s = _Always503("1")
+    with pytest.raises(http.ServiceError):
+        _client(s, backoff=2.0, giveup_pause=60.0).request_json(
+            "GET", "https://musicbrainz.org/ws/2/x", limiter=lim)
+    assert s.calls == 5
+    # Retry-After: 1 es el mínimo; manda la espera creciente. Al rendirse, 60 s sin pedir.
+    assert lim.pauses == [2.0, 4.0, 8.0, 16.0, 60.0]
+
+
+def test_retry_after_mayor_que_la_espera_creciente():
+    import pytest
+
+    from analizador_makina.online import http
+    lim = _RecLimiter()
+    with pytest.raises(http.ServiceError):
+        _client(_Always503("30"), backoff=2.0).request_json("GET", "https://musicbrainz.org/ws/2/x", limiter=lim)
+    assert lim.pauses[:2] == [30.0, 30.0] and lim.pauses[-1] == 60.0
+
+
+def test_sin_limitador_las_esperas_van_a_sleep():
+    import pytest
+
+    from analizador_makina.online import http
+    slept = []
+    with pytest.raises(http.ServiceError):
+        _client(_Always503("1"), backoff=2.0, use_limits=False, sleep=slept.append).request_json(
+            "GET", "https://musicbrainz.org/ws/2/x", limiter=None)
+    assert slept == [2.0, 4.0, 8.0, 16.0]      # sin limitador compartido no hay pausa que dejar puesta
+
+
+def test_retry_after_largo_sin_pausa_extra():
+    import pytest
+
+    from analizador_makina.online import http
+    lim = _RecLimiter()
+    with pytest.raises(http.ServiceError) as e:
+        _client(_Always503("3600")).request_json("GET", "https://musicbrainz.org/ws/2/x", limiter=lim)
+    assert e.value.retry_after == 3600 and lim.pauses == []
+
+
+def test_sin_red_no_pausa_el_servicio():
+    import pytest
+    import requests
+
+    from analizador_makina.online import http
+
+    class Down:
+        headers = {}
+
+        def request(self, *a, **k):
+            raise requests.ConnectionError("sin red")
+    lim = _RecLimiter()
+    with pytest.raises(http.OfflineError):
+        _client(Down()).request_json("GET", "https://musicbrainz.org/ws/2/x", limiter=lim)
+    assert lim.pauses == []

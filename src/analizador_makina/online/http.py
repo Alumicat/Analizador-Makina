@@ -107,12 +107,17 @@ def cache_key(*parts) -> str:
 
 class Client:
     def __init__(self, conn, session: requests.Session | None = None, sleep=time.sleep,
-                 max_retries: int = 4, use_limits: bool = True):
+                 max_retries: int = 4, use_limits: bool = True, backoff: float = 2.0,
+                 giveup_pause: float = 60.0):
         self.conn = conn
         self.session = session or make_session()
         self.sleep = sleep
         self.max_retries = max_retries
         self.use_limits = use_limits
+        # Tras 429/5xx: espera creciente (backoff, x2 en cada intento); Retry-After es
+        # solo el mínimo. Si se agotan los intentos el servicio descansa giveup_pause s.
+        self.backoff = backoff
+        self.giveup_pause = giveup_pause
         self._db_lock = threading.Lock()
 
     def request_json(self, method: str, url: str, *, limiter, params=None, data=None,
@@ -124,7 +129,8 @@ class Client:
                 return hit
         host = urlsplit(url).hostname
         name = service_name(host)
-        delay = 2.0
+        delay = 2.0              # solo para los cortes de red
+        backoff = self.backoff   # para 429/5xx
         last_status = None
         for attempt in range(self.max_retries + 1):
             if self.use_limits:
@@ -149,12 +155,17 @@ class Client:
                     # el servicio pide esperar mucho: se deja para más tarde sin insistir
                     raise ServiceError(f"{name}: HTTP {status}, pide esperar {retry_after:.0f} s", status,
                                        host=host, retry_after=retry_after)
-                wait_s = retry_after if retry_after is not None else delay * (1 + random.random() * 0.25)
+                if attempt >= self.max_retries:
+                    break        # último intento: no se espera para nada
+                if retry_after is not None:
+                    wait_s = max(retry_after, backoff)
+                else:
+                    wait_s = backoff * (1 + random.random() * 0.25)
                 if self.use_limits:
                     limiter.pause(wait_s)
                 else:
                     self.sleep(wait_s)
-                delay *= 2
+                backoff *= 2
                 continue
             if status >= 400:
                 raise ServiceError(f"{name}: HTTP {status}: {resp.text[:200]}", status, retry=False, host=host)
@@ -166,4 +177,8 @@ class Client:
                 with self._db_lock:
                     db.cache_put(self.conn, cache, payload)
             return payload
+        if self.use_limits and self.giveup_pause > 0:
+            # el servicio sigue rechazando: se deja descansar antes de la siguiente petición
+            limiter.pause(self.giveup_pause)
+            log.warning("%s: sin respuesta válida; pausa de %.0f s antes de seguir", name, self.giveup_pause)
         raise ServiceError(f"{name}: HTTP {last_status} tras {self.max_retries + 1} intentos", last_status, host=host)

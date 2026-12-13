@@ -221,7 +221,7 @@ def test_retry_after_and_limiter_counts_retries():
                 return r
             return FakeResp({"ok": 1})
     conn = db.connect(library.db_path())
-    c = http.Client(conn, session=S(), sleep=lambda s: None)
+    c = http.Client(conn, session=S(), sleep=lambda s: None, backoff=0)
     assert c.request_json("GET", "https://musicbrainz.org/ws/2/x", limiter=lim) == {"ok": 1}
     assert lim.count == 3                          # los reintentos también cuentan
 

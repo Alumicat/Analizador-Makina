@@ -54,7 +54,7 @@ class IdentityWorker(QThread):
 
         conn = db.connect(library.db_path())
         try:
-            state, user, msg = discogs.check_identity(Client(conn, max_retries=1), self.token)
+            state, user, msg = discogs.check_identity(Client(conn, max_retries=1, giveup_pause=0), self.token)
         except Exception:  # noqa: BLE001
             state, user, msg = "error", "", "No se pudo comprobar con Discogs. Se reintentará."
         finally:
