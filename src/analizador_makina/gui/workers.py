@@ -26,7 +26,7 @@ class ScanWorker(QThread):
 
     def run(self):
         conn = db.connect(library.db_path())
-        total = {"new": 0, "moved": 0, "same": 0, "updated": 0, "error": 0, "not_found": 0}
+        total = {"new": 0, "moved": 0, "same": 0, "updated": 0, "error": 0, "not_found": 0, "retry": 0}
         count = 0
         try:
             for f in self.folders:
@@ -34,9 +34,9 @@ class ScanWorker(QThread):
                     self.progress.emit(count + i, path)
 
                 st = scanner.scan_folder(conn, f, progress=prog, should_stop=self._stop.is_set)
-                count += sum(v for k, v in st.items() if k != "not_found")
+                count += sum(v for k, v in st.items() if k not in ("not_found", "retry"))
                 for k, v in st.items():
-                    total[k] += v
+                    total[k] = total.get(k, 0) + v
                 if self._stop.is_set():
                     break
         except Exception:  # noqa: BLE001

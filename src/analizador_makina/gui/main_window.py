@@ -774,6 +774,8 @@ class MainWindow(QMainWindow):
         msg = f"Escaneo: {stats['new']} nuevos, {stats['moved']} recuperados, {stats['not_found']} no encontrados"
         if stats["error"]:
             msg += f", {stats['error']} con error"
+        if stats.get("retry"):
+            msg += f", {stats['retry']} pendientes de reintento vuelven a buscarse"
         self.statusBar().showMessage(msg, 15000)
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
