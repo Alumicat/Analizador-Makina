@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import Counter
 
 from PySide6.QtCore import QThread, Signal
 
@@ -26,7 +27,7 @@ class ScanWorker(QThread):
 
     def run(self):
         conn = db.connect(library.db_path())
-        total = {"new": 0, "moved": 0, "same": 0, "updated": 0, "error": 0, "not_found": 0, "retry": 0}
+        total = Counter({"new": 0, "moved": 0, "not_found": 0, "error": 0, "retry": 0, "folder_errors": 0})
         count = 0
         try:
             for f in self.folders:
@@ -38,16 +39,15 @@ class ScanWorker(QThread):
                 except Exception:  # noqa: BLE001
                     # un fallo en una carpeta no deja sin escanear las demás
                     log.exception("Error escaneando %s", f)
-                    total["error"] += 1
+                    total["folder_errors"] += 1
                     continue
                 count += sum(v for k, v in st.items() if k not in ("not_found", "retry"))
-                for k, v in st.items():
-                    total[k] = total.get(k, 0) + v
+                total.update(st)
                 if self._stop.is_set():
                     break
         finally:
             conn.close()
-        self.finished_scan.emit(total)
+        self.finished_scan.emit(dict(total))
 
 
 class AnalysisWorker(QThread):
@@ -121,12 +121,11 @@ class IdentifyWorker(QThread):
                 if self._pause.is_set():
                     time.sleep(0.3)
                     continue
-                ident = Identifier(conn, self.cfg)
+                ident = Identifier(conn, self.cfg, on_wait=lambda name, secs: self.status.emit(
+                    f"{name} está ocupado: se espera {secs:.0f} s antes de seguir"))
                 if ident.offline:
                     result = "desactivada"
                     break
-                ident.client.on_wait = lambda name, secs: self.status.emit(
-                    f"{name} está ocupado: se espera {secs:.0f} s antes de seguir")
                 pending = len(ident.pending_ids(1_000_000, self.folder))
                 if pending:
                     self.status.emit(f"Identificando año online: {pending} pendientes")

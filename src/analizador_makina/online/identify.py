@@ -32,11 +32,11 @@ DURATION_TOL = 5.0
 
 class Identifier:
     def __init__(self, conn, cfg: Config, offline: bool = False, client: Client | None = None,
-                 use_discogs: bool | None = None, discogs_token: str | None = None):
+                 use_discogs: bool | None = None, discogs_token: str | None = None, on_wait=None):
         self.conn = conn
         self.cfg = cfg
         self.offline = offline or not cfg.online_enabled
-        self.client = client or Client(conn)
+        self.client = client or Client(conn, on_wait=on_wait)
         # Sin token explícito se usa el conectado en la app y se relee cada 30 s, para que
         # conectar o desconectar Discogs con la identificación en marcha tenga efecto.
         self._auto_token = discogs_token is None and use_discogs is not False
@@ -75,8 +75,14 @@ class Identifier:
         """
         if self.offline:
             return "sin conexión"
-        if should_stop is not None:
-            self.client.should_stop = should_stop     # las esperas a un servicio se pueden cancelar
+        # las esperas a un servicio se pueden cancelar mientras dura esta pasada
+        prev_stop, self.client.should_stop = self.client.should_stop, should_stop
+        try:
+            return self._process(limit, folder, should_stop, on_progress, on_track)
+        finally:
+            self.client.should_stop = prev_stop
+
+    def _process(self, limit, folder, should_stop, on_progress, on_track) -> str:
         done = 0
         total = len(self.pending_ids(limit, folder))
         while done < limit:

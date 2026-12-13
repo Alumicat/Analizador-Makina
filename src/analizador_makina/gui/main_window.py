@@ -7,10 +7,10 @@ import os
 
 from PySide6.QtCore import QByteArray, QModelIndex, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QListWidgetItem, QToolButton, QAbstractItemView, QCheckBox, QComboBox, QDockWidget, QFileDialog,
-                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDockWidget, QFileDialog, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox,
-                               QTabWidget, QTableView, QVBoxLayout, QWidget)
+                               QTabWidget, QTableView, QToolButton, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, config as config_mod, db, discogs_account, library, platform_utils, review
 from ..musical_key import ALL_CAMELOT, camelot_name
@@ -412,9 +412,7 @@ class MainWindow(QMainWindow):
         for w in widgets:
             w.blockSignals(False)
         self.f_ctext.setEnabled(False)
-        self._folder_filter = None
-        self.btn_folder_filter.hide()
-        self.apply_filters()
+        self.clear_folder_filter()
 
     def _filter_folder(self, folder: str):
         self._folder_filter = folder
@@ -430,10 +428,11 @@ class MainWindow(QMainWindow):
         self.apply_filters()
 
     def _folder_double_clicked(self, item):
-        if item.text() == ALL_FOLDERS and self.folder_list.row(item) == 0:
-            self.clear_folder_filter()
+        folder = item.data(Qt.UserRole)          # None en «Todas las carpetas»
+        if folder:
+            self._filter_folder(folder)
         else:
-            self._filter_folder(item.text())
+            self.clear_folder_filter()
 
     def _show_selected_folder(self):
         it = self.folder_list.currentItem()
@@ -738,14 +737,14 @@ class MainWindow(QMainWindow):
         all_item.setToolTip("Doble clic para ver los temas de todas las carpetas")
         self.folder_list.addItem(all_item)
         for f in db.list_folders(self.conn):
-            self.folder_list.addItem(f)
+            it = QListWidgetItem(f)
+            it.setData(Qt.UserRole, f)
+            self.folder_list.addItem(it)
 
     def _selected_folder(self) -> str | None:
         """Carpeta seleccionada en la lista; None si no hay ninguna o es «Todas las carpetas»."""
         it = self.folder_list.currentItem()
-        if it is None or self.folder_list.row(it) == 0:
-            return None
-        return it.text()
+        return it.data(Qt.UserRole) if it is not None else None
 
     def add_folder(self):
         path = QFileDialog.getExistingDirectory(self, "Elegir carpeta de música")
@@ -815,6 +814,8 @@ class MainWindow(QMainWindow):
         msg = f"Escaneo: {stats['new']} nuevos, {stats['moved']} recuperados, {stats['not_found']} no encontrados"
         if stats["error"]:
             msg += f", {stats['error']} con error"
+        if stats.get("folder_errors"):
+            msg += f", {stats['folder_errors']} carpeta(s) no se pudieron leer (ver el registro)"
         if stats.get("retry"):
             msg += f", {stats['retry']} pendientes de reintento vuelven a buscarse"
         self.statusBar().showMessage(msg, 15000)

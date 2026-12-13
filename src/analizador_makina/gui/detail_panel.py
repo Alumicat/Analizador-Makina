@@ -31,7 +31,7 @@ class DiscogsLinkWorker(QThread):
 
         conn = db.connect(library.db_path())
         try:
-            info = discogs_link.fetch(Client(conn, max_retries=2, giveup_pause=0), discogs_account.get_token() or None,
+            info = discogs_link.fetch(Client(conn, max_retries=2, interactive=True), discogs_account.get_token() or None,
                                       self.url, self.wanted)
             self.done.emit(info, "")
         except discogs_link.LinkError as e:

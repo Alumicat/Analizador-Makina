@@ -77,8 +77,10 @@ class RateLimiter:
         self._rest_until = 0.0
         self.count = 0
 
-    def wait(self, should_stop=None, honor_rest: bool = True) -> bool:
-        """Espera su turno. False si should_stop() se cumple antes."""
+    def wait(self, should_stop=None, honor_rest: bool = True, on_delay=None) -> bool:
+        """Espera su turno. False si should_stop() se cumple antes. on_delay(s) se
+        llama una vez si toca esperar más de 1 s."""
+        warned = False
         while True:
             with self._lock:
                 now = time.monotonic()
@@ -87,7 +89,13 @@ class RateLimiter:
                     self._next = now + self.interval
                     self.count += 1
                     return True
-            if should_stop and should_stop():
+            if on_delay and not warned and target - now > 1:
+                on_delay(target - now)
+                warned = True
+            if should_stop is None:
+                time.sleep(target - now)        # nada que cancelar: una sola espera
+                continue
+            if should_stop():
                 return False
             time.sleep(min(self.SLICE, target - now))
 
@@ -98,15 +106,6 @@ class RateLimiter:
     def rest(self, seconds: float):
         with self._lock:
             self._rest_until = max(self._rest_until, time.monotonic() + seconds)
-
-    def resting_for(self) -> float:
-        with self._lock:
-            return max(0.0, self._rest_until - time.monotonic())
-
-
-class NoLimit:
-    def wait(self):
-        pass
 
 
 # Límites de cada servicio. Margen pequeño porque el servidor mide la llegada de
@@ -131,7 +130,7 @@ def cache_key(*parts) -> str:
 class Client:
     def __init__(self, conn, session: requests.Session | None = None, sleep=time.sleep,
                  max_retries: int = 4, use_limits: bool = True, backoff: float = 2.0,
-                 giveup_pause: float = 60.0, should_stop=None, on_wait=None):
+                 giveup_pause: float = 60.0, interactive: bool = False, should_stop=None, on_wait=None):
         self.conn = conn
         self.session = session or make_session()
         self.sleep = sleep
@@ -140,8 +139,9 @@ class Client:
         # Tras 429/5xx: espera creciente (backoff, x2 en cada intento); Retry-After es
         # solo el mínimo. Si se agotan los intentos el servicio descansa giveup_pause s.
         self.backoff = backoff
-        # giveup_pause=0: consultas lanzadas a mano; ni ponen ni respetan el descanso
         self.giveup_pause = giveup_pause
+        # interactive: consultas que lanza el usuario a mano; ni ponen ni respetan el descanso
+        self.interactive = interactive
         self.should_stop = should_stop          # cancelar mientras se espera
         self.on_wait = on_wait                  # on_wait(servicio, segundos): avisar de la espera
         self._db_lock = threading.Lock()
@@ -160,11 +160,9 @@ class Client:
         last_status = None
         for attempt in range(self.max_retries + 1):
             if self.use_limits:
-                background = self.giveup_pause > 0
-                resting = limiter.resting_for() if background else 0.0
-                if resting > 1 and self.on_wait:
-                    self.on_wait(name, resting)
-                if not limiter.wait(should_stop=self.should_stop, honor_rest=background):
+                on_delay = (lambda s: self.on_wait(name, s)) if self.on_wait else None
+                if not limiter.wait(should_stop=self.should_stop, honor_rest=not self.interactive,
+                                    on_delay=on_delay):
                     raise Cancelled(f"{name}: cancelado mientras se esperaba")
             try:
                 resp = self.session.request(method, url, params=params, data=data, headers=headers,
@@ -208,7 +206,7 @@ class Client:
                 with self._db_lock:
                     db.cache_put(self.conn, cache, payload)
             return payload
-        if self.use_limits and self.giveup_pause > 0:
+        if self.use_limits and not self.interactive and self.giveup_pause > 0:
             # el servicio sigue rechazando: se deja descansar antes de la siguiente petición
             limiter.rest(self.giveup_pause)
             log.warning("%s: sin respuesta válida; pausa de %.0f s antes de seguir", name, self.giveup_pause)
