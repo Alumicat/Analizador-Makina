@@ -124,7 +124,7 @@ class Identifier:
         t = db.get_track(self.conn, track_id)
         if t is None:
             return "none"
-        if t["year_src"] == "manual":
+        if t["year_src"] in ("manual", "discogs_manual"):
             return "manual"
         tag_year = t["year"] if t["year_src"] == "tag" else None
         duration = t["duration"]

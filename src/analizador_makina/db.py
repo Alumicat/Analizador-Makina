@@ -14,131 +14,34 @@ import sqlite3
 import time
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 1
+from . import migrations
 
-SOURCES = ("tag", "filename", "online", "analysis", "manual")
+SOURCES = ("tag", "filename", "online", "analysis", "suggested", "manual", "discogs_manual")
+# Orígenes que solo el usuario produce: nada automático los sobrescribe.
+MANUAL_SOURCES = ("manual", "discogs_manual")
 SOURCE_LABELS = {
     "tag": "Etiqueta",
     "filename": "Nombre de archivo",
     "online": "Online",
     "analysis": "Análisis",
+    "suggested": "Sugerido",
     "manual": "Manual",
+    "discogs_manual": "Manual (Discogs)",
     None: "",
 }
-EDITABLE_FIELDS = ("artist", "title", "year", "vtype", "bpm", "musical_key")
+EDITABLE_FIELDS = ("artist", "title", "year", "vtype", "bpm", "musical_key", "genre", "label")
 
-# year_status: pending (aún sin consultar online), ok, review, unidentified
+# year_status: pending (aún sin consultar online), ok, review, unidentified,
+# retry (falló el servicio o la red: se reintentará; NO es "sin identificar")
 YEAR_STATUS_LABELS = {
     "pending": "Pendiente",
     "ok": "",
     "review": "Revisar",
     "unidentified": "Sin identificar",
+    "retry": "Pendiente de reintento",
 }
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-
-CREATE TABLE IF NOT EXISTS folders (
-    path TEXT PRIMARY KEY,
-    added_at REAL
-);
-
-CREATE TABLE IF NOT EXISTS tracks (
-    id INTEGER PRIMARY KEY,
-    identity TEXT NOT NULL,
-    path TEXT NOT NULL,
-    folder TEXT NOT NULL,
-    filename TEXT NOT NULL,
-    ext TEXT,
-    file_size INTEGER,
-    file_mtime REAL,          -- solo para saber si hay que releer; NUNCA como año
-    audio_size INTEGER,
-    duration REAL,
-    bitrate INTEGER,
-    samplerate INTEGER,
-    codec TEXT,
-    status TEXT NOT NULL DEFAULT 'ok',   -- ok | not_found | error
-    error TEXT,
-    artist TEXT, artist_src TEXT,
-    title TEXT, title_src TEXT,
-    year INTEGER, year_src TEXT,
-    year_status TEXT DEFAULT 'pending',
-    year_warning TEXT,
-    vtype TEXT, vtype_src TEXT,          -- 'melodia' | 'vocal'
-    vocal_prob REAL,
-    bpm REAL, bpm_src TEXT,
-    musical_key TEXT, musical_key_src TEXT,   -- Camelot, p. ej. '8A'
-    listened INTEGER NOT NULL DEFAULT 0,
-    comment TEXT NOT NULL DEFAULT '',
-    is_reference INTEGER NOT NULL DEFAULT 0,
-    analyzed INTEGER NOT NULL DEFAULT 0,
-    identified INTEGER NOT NULL DEFAULT 0,
-    added_at REAL,
-    updated_at REAL
-);
-CREATE INDEX IF NOT EXISTS idx_tracks_identity ON tracks(identity);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_path ON tracks(path);
-CREATE INDEX IF NOT EXISTS idx_tracks_folder ON tracks(folder);
-
-CREATE TABLE IF NOT EXISTS verified (
-    track_id INTEGER NOT NULL,
-    field TEXT NOT NULL,
-    PRIMARY KEY (track_id, field)
-);
-
-CREATE TABLE IF NOT EXISTS analysis (
-    track_id INTEGER PRIMARY KEY,
-    bpm_raw REAL,
-    bpm_confidence REAL,
-    musical_key TEXT,
-    key_confidence REAL,
-    vocal_features TEXT,     -- JSON
-    vocal_prob REAL,
-    embedding BLOB,          -- media de embeddings YAMNet (float16), para entrenar
-    fingerprint TEXT,        -- Chromaprint comprimido (para AcoustID)
-    fp_duration REAL,
-    seconds REAL,            -- tiempo de análisis
-    analyzed_at REAL
-);
-
-CREATE TABLE IF NOT EXISTS ident (
-    track_id INTEGER PRIMARY KEY,
-    year INTEGER,            -- mejor año automático (para la calibración)
-    method TEXT,             -- tag | acoustid | musicbrainz | discogs | none
-    confidence TEXT,         -- high | medium | none
-    detail TEXT,
-    done_at REAL
-);
-
-CREATE TABLE IF NOT EXISTS year_candidates (
-    id INTEGER PRIMARY KEY,
-    track_id INTEGER NOT NULL,
-    year INTEGER NOT NULL,
-    source TEXT NOT NULL,    -- acoustid | musicbrainz | discogs | filename
-    artist TEXT, title TEXT, release TEXT,
-    score REAL,
-    ext_id TEXT,
-    url TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_cand_track ON year_candidates(track_id);
-
-CREATE TABLE IF NOT EXISTS online_cache (
-    key TEXT PRIMARY KEY,
-    response TEXT,
-    fetched_at REAL
-);
-
-CREATE TABLE IF NOT EXISTS queue (
-    track_id INTEGER NOT NULL,
-    task TEXT NOT NULL,      -- analyze | identify
-    state TEXT NOT NULL DEFAULT 'pending',   -- pending | done | error
-    attempts INTEGER NOT NULL DEFAULT 0,
-    next_try REAL NOT NULL DEFAULT 0,
-    last_error TEXT,
-    priority INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (track_id, task)
-);
-"""
+# El esquema y sus cambios viven en migrations.py (versionados, con copia de seguridad).
 
 
 def connect(path: str) -> sqlite3.Connection:
@@ -148,9 +51,7 @@ def connect(path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.executescript(SCHEMA)
-    conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('schema', ?)", (str(SCHEMA_VERSION),))
-    conn.commit()
+    migrations.migrate(conn, path)
     return conn
 
 
@@ -192,11 +93,11 @@ def set_field(conn, track_id: int, field: str, value: Any, source: str,
     row = conn.execute(f"SELECT {field}_src AS src FROM tracks WHERE id=?", (track_id,)).fetchone()
     if row is None:
         return False
-    if source != "manual" and (row["src"] == "manual" or is_verified(conn, track_id, field)):
+    if source not in MANUAL_SOURCES and (row["src"] in MANUAL_SOURCES or is_verified(conn, track_id, field)):
         return False
     sets = [f"{field} = ?", f"{field}_src = ?", "updated_at = ?"]
     params: list[Any] = [value, source if value not in (None, "") else None, time.time()]
-    if field == "year" and source == "manual":
+    if field == "year" and source in MANUAL_SOURCES:
         sets.append("year_status = ?")
         params.append("ok")
     conn.execute(f"UPDATE tracks SET {', '.join(sets)} WHERE id = ?", (*params, track_id))
@@ -221,7 +122,7 @@ def verified_fields(conn, track_id: int) -> set[str]:
 
 def set_year_status(conn, track_id: int, status: str, commit: bool = True) -> None:
     """Cambia el estado del año salvo que el año sea manual."""
-    conn.execute("UPDATE tracks SET year_status=? WHERE id=? AND COALESCE(year_src,'') != 'manual'",
+    conn.execute("UPDATE tracks SET year_status=? WHERE id=? AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')",
                  (status, track_id))
     if commit:
         conn.commit()

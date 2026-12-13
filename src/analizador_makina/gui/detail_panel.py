@@ -151,7 +151,7 @@ class DetailPanel(QWidget):
         if ranked:
             self.cands.selectRow(0)
         self.btn_use.setEnabled(bool(ranked))
-        self.btn_best.setEnabled(bool(ranked) and t["year_src"] != "manual")
+        self.btn_best.setEnabled(bool(ranked) and t["year_src"] not in ("manual", "discogs_manual"))
         self.comment.setPlainText(t["comment"] or "")
 
     def _use_candidate(self):

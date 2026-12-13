@@ -66,7 +66,7 @@ def describe(conf_cand) -> str:
 
 def review_ids(conn) -> list[int]:
     return [r["id"] for r in conn.execute(
-        "SELECT id FROM tracks WHERE year_status='review' AND status!='not_found' AND COALESCE(year_src,'')!='manual' "
+        "SELECT id FROM tracks WHERE year_status='review' AND status!='not_found' AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual') "
         "ORDER BY artist COLLATE NOCASE, title COLLATE NOCASE")]
 
 
@@ -76,7 +76,7 @@ def accept_best(conn, track_ids: list[int]) -> tuple[int, int]:
     done = skipped = 0
     for tid in track_ids:
         t = db.get_track(conn, tid)
-        if t is None or t["year_src"] == "manual":
+        if t is None or t["year_src"] in ("manual", "discogs_manual"):
             skipped += 1
             continue
         best = best_candidate(conn, tid)

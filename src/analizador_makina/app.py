@@ -178,10 +178,16 @@ def main(argv=None):
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("AnalizadorMakina")
+    from .migrations import MigrationError
+
     try:
         cfg = config.load()
         win = MainWindow(cfg)
         win.show()
+    except MigrationError as e:
+        log.error("%s", e)
+        QMessageBox.critical(None, APP_NAME, str(e))
+        sys.exit(1)
     except Exception:  # noqa: BLE001
         log.exception("Error al arrancar")
         QMessageBox.critical(None, APP_NAME, "La aplicación no pudo arrancar. Usa 'Copiar informe de errores' "

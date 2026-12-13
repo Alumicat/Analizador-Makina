@@ -60,7 +60,7 @@ def fmt_duration(sec) -> str:
 
 def year_origin(r: dict) -> str:
     src = r.get("year_src")
-    if src == "manual":
+    if src in ("manual", "discogs_manual"):
         return "Manual"
     if r.get("year") and src in ("tag", "online"):
         label = db.SOURCE_LABELS[src]
@@ -166,10 +166,10 @@ class TrackTableModel(QAbstractTableModel):
                 return QBrush(QColor("#999999"))
             if r["status"] == "error":
                 return QBrush(QColor("#b00020"))
-            if key == "year_origin" and r.get("year_status") in ("review", "unidentified") and r.get("year_src") != "manual":
+            if key == "year_origin" and r.get("year_status") in ("review", "unidentified") and r.get("year_src") not in ("manual", "discogs_manual"):
                 return QBrush(QColor("#b26a00"))
         if role == Qt.FontRole and key in ("artist", "title", "year", "vtype", "bpm", "musical_key"):
-            if r.get(f"{key}_src") == "manual":
+            if r.get(f"{key}_src") in ("manual", "discogs_manual"):
                 f = QFont()
                 f.setBold(True)
                 return f
@@ -359,9 +359,9 @@ class TrackFilterProxy(QSortFilterProxyModel):
             return False
         if f.year_status:
             if f.year_status == "manual":
-                if r["year_src"] != "manual":
+                if r["year_src"] not in ("manual", "discogs_manual"):
                     return False
-            elif r["year_status"] != f.year_status or r["year_src"] == "manual":
+            elif r["year_status"] != f.year_status or r["year_src"] in ("manual", "discogs_manual"):
                 return False
         c = (r.get("comment") or "").strip()
         if f.comment_mode == "with" and not c:

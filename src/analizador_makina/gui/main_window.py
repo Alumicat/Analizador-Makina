@@ -473,7 +473,7 @@ class MainWindow(QMainWindow):
 
     def _update_review_action(self):
         n = self.conn.execute("SELECT COUNT(*) FROM tracks WHERE year_status='review' AND status!='not_found' "
-                              "AND COALESCE(year_src,'')!='manual'").fetchone()[0]
+                              "AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')").fetchone()[0]
         self.act_review.setText(f"Revisar años ({n})...")
 
     def _set_listened(self, ids, val):
@@ -773,7 +773,7 @@ class MainWindow(QMainWindow):
         # los temas sin año o por revisar se vuelven a buscar, ahora también en Discogs
         ids = [r["id"] for r in self.conn.execute(
             "SELECT id FROM tracks WHERE status='ok' AND analyzed=1 AND year_status IN ('unidentified','review') "
-            "AND COALESCE(year_src,'') != 'manual'")]
+            "AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')")]
         if ids:
             self.reidentify(ids)
 
