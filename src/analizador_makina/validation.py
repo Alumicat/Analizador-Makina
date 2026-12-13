@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import chromaprint, filename_parser
-from .vocal import VocalClassifier, best_threshold
+from .vocal import VocalClassifier, best_threshold, fit, predict_track
 
 FP_SIMILAR = 0.90       # parecido de bits mínimo para considerar la misma grabación...
 FP_EQUAL = 0.30         # ...y fracción mínima de valores idénticos (medido: copia ogg 0,80,
@@ -164,6 +164,14 @@ class ValidationResult:
     def vocal(self):
         return self._cls(1)
 
+    def side_summary(self) -> str:
+        """Hacia dónde caen las predicciones (detecta 'todo a un lado')."""
+        if not self.tracks:
+            return ""
+        n = len(self.tracks)
+        voc = sum(t.pred for t in self.tracks)
+        return f"predice vocal {voc}/{n} ({100 * voc / n:.0f} %), melodía {n - voc}/{n}"
+
     @property
     def accuracy(self) -> float | None:
         if not self.tracks:
@@ -193,7 +201,7 @@ class ValidationResult:
                 f"  Umbral elegido dentro de cada partición (solo con sus temas de entrenamiento): {th}")
 
 
-def _inner_threshold(start: VocalClassifier, X, y, groups, k_inner: int, seed: int) -> float:
+def _inner_threshold(start: VocalClassifier, X, y, groups, k_inner: int, seed: int, mode: str = "media") -> float:
     k = _n_folds(y, groups, k_inner)
     if k < 2:
         return start.threshold if start.threshold else 0.5
@@ -205,15 +213,16 @@ def _inner_threshold(start: VocalClassifier, X, y, groups, k_inner: int, seed: i
             for i in fold:
                 probs[i] = 0.5
             continue
-        m = start.trained([X[i] for i in tr], [y[i] for i in tr])
+        m = fit(start, [X[i] for i in tr], [y[i] for i in tr], mode)
         for i in fold:
-            probs[i] = m.predict_proba(X[i])
+            probs[i] = predict_track(m, X[i])
     t, _ = best_threshold(probs, y)
     return t
 
 
 def validate(start: VocalClassifier, inputs: list[dict], labels: list[int], groups: list[int],
-             k_outer: int = 5, k_inner: int = 4, seed: int = 0, tune_threshold: bool = True) -> ValidationResult:
+             k_outer: int = 5, k_inner: int = 4, seed: int = 0, tune_threshold: bool = True,
+             mode: str = "media") -> ValidationResult:
     """Validación cruzada anidada y agrupada. inputs/labels/groups alineados por tema."""
     res = ValidationResult(n_groups=len(set(groups)))
     sizes: dict[int, int] = {}
@@ -233,16 +242,18 @@ def validate(start: VocalClassifier, inputs: list[dict], labels: list[int], grou
         if len(set(ytr)) < 2:
             res.error = "Una partición se quedó sin temas de un tipo; añade más temas."
             return res
-        t = _inner_threshold(start, Xtr, ytr, gtr, k_inner, seed + 1) if tune_threshold else (start.threshold or 0.5)
+        t = (_inner_threshold(start, Xtr, ytr, gtr, k_inner, seed + 1, mode) if tune_threshold
+             else (start.threshold or 0.5))
         res.thresholds.append(t)
-        model = start.trained(Xtr, ytr)
+        model = fit(start, Xtr, ytr, mode)
         for i in fold:
-            res.tracks.append(TrackResult(i, labels[i], float(model.predict_proba(inputs[i])), t, f, groups[i]))
+            res.tracks.append(TrackResult(i, labels[i], float(predict_track(model, inputs[i])), t, f, groups[i]))
     res.tracks.sort(key=lambda r: r.index)
     return res
 
 
-def final_threshold(start: VocalClassifier, inputs, labels, groups, k_inner: int = 5, seed: int = 0) -> float:
+def final_threshold(start: VocalClassifier, inputs, labels, groups, k_inner: int = 5, seed: int = 0,
+                    mode: str = "media") -> float:
     """Umbral para el modelo definitivo (entrenado con todos): por validación
     cruzada agrupada sobre todos los temas. No se usa para informar acierto."""
-    return _inner_threshold(start, inputs, labels, groups, k_inner, seed)
+    return _inner_threshold(start, inputs, labels, groups, k_inner, seed, mode)

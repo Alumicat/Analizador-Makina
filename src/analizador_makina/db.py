@@ -211,19 +211,25 @@ def merge_into(conn, keep_id: int, drop_id: int) -> None:
 def save_analysis(conn, track_id: int, res: dict, commit: bool = True) -> None:
     conn.execute(
         """INSERT INTO analysis(track_id, bpm_raw, bpm_confidence, musical_key, key_confidence,
-               vocal_features, vocal_prob, embedding, fingerprint, fp_duration, seconds, analyzed_at)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+               vocal_features, vocal_prob, embedding, fingerprint, fp_duration, seconds, analyzed_at,
+               seg_embeddings, seg_features, seg_positions, analysis_version)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(track_id) DO UPDATE SET bpm_raw=excluded.bpm_raw,
                bpm_confidence=excluded.bpm_confidence, musical_key=excluded.musical_key,
                key_confidence=excluded.key_confidence, vocal_features=excluded.vocal_features,
                vocal_prob=excluded.vocal_prob, embedding=excluded.embedding,
                fingerprint=COALESCE(excluded.fingerprint, analysis.fingerprint),
                fp_duration=COALESCE(excluded.fp_duration, analysis.fp_duration),
-               seconds=excluded.seconds, analyzed_at=excluded.analyzed_at""",
+               seconds=excluded.seconds, analyzed_at=excluded.analyzed_at,
+               seg_embeddings=excluded.seg_embeddings, seg_features=excluded.seg_features,
+               seg_positions=excluded.seg_positions, analysis_version=excluded.analysis_version""",
         (track_id, res.get("bpm_raw"), res.get("bpm_confidence"), res.get("key"),
          res.get("key_confidence"), json.dumps(res.get("vocal_features") or {}),
          res.get("vocal_prob"), _emb_blob(res.get("embedding")), res.get("fingerprint"), res.get("fp_duration"),
-         res.get("seconds"), time.time()))
+         res.get("seconds"), time.time(), _emb_blob(res.get("seg_embeddings")),
+         json.dumps(res.get("seg_features")) if res.get("seg_features") else None,
+         json.dumps(res.get("seg_positions")) if res.get("seg_positions") else None,
+         ANALYSIS_VERSION if res.get("seg_embeddings") is not None else 1))
     conn.execute("UPDATE tracks SET analyzed=1, vocal_prob=? WHERE id=?", (res.get("vocal_prob"), track_id))
     if commit:
         conn.commit()
@@ -235,6 +241,15 @@ def _emb_blob(emb):
     import numpy as np
 
     return np.asarray(emb, dtype=np.float16).tobytes()
+
+
+ANALYSIS_VERSION = 2     # 2 = con segmentos (0.2.0)
+
+
+def segs_from_blob(blob):
+    """n x 1024 (float32) o None."""
+    e = emb_from_blob(blob)
+    return None if e is None else e.reshape(-1, 1024)
 
 
 def emb_from_blob(blob):

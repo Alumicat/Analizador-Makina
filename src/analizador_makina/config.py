@@ -16,8 +16,10 @@ DEFAULT_BPM_MAX = 250.0
 DEFAULT_VOCAL_THRESHOLD = 0.5
 DEFAULT_LISTENED_SECONDS = 15
 # Fragmentos analizados: posiciones (fracción del tema) y duración en segundos
-DEFAULT_FRAGMENT_POSITIONS = [0.2, 0.4, 0.6, 0.8]
-DEFAULT_FRAGMENT_SECONDS = 24.0
+# 6 ventanas de 15 s repartidas a lo largo del tema (0.2.0; antes 4 de 24 s)
+DEFAULT_FRAGMENT_POSITIONS = [0.10, 0.25, 0.40, 0.55, 0.70, 0.85]
+DEFAULT_FRAGMENT_SECONDS = 15.0
+CONFIG_VERSION = 2
 
 
 def builtin_acoustid_key() -> str:
@@ -55,6 +57,7 @@ class Config:
     volume: int = 80
     hidden_columns: list = field(default_factory=list)
     column_widths: dict = field(default_factory=dict)
+    config_version: int = CONFIG_VERSION
     window_geometry: str = ""
     window_state: str = ""
 
@@ -84,6 +87,11 @@ def load() -> Config:
             for k, v in data.items():
                 if hasattr(cfg, k) and not k.startswith("_"):
                     setattr(cfg, k, v)
+            if int(data.get("config_version", 1)) < 2:
+                # 0.1.0 guardaba las ventanas antiguas: se pasan a las nuevas
+                cfg.fragment_positions = list(DEFAULT_FRAGMENT_POSITIONS)
+                cfg.fragment_seconds = DEFAULT_FRAGMENT_SECONDS
+                cfg.config_version = CONFIG_VERSION
             if legacy:      # versión anterior: token en texto plano, se migra al arrancar
                 cfg._legacy_discogs_token = legacy
         except (OSError, ValueError):

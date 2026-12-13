@@ -197,9 +197,58 @@ def _sigmoid(z):
     return 1.0 / (1.0 + np.exp(-np.clip(z, -40, 40)))
 
 
-def track_inputs(vocal_features: dict | None, embedding) -> dict:
-    """Entrada del clasificador para un tema: características + embedding medio."""
-    return {"feats": vocal_features or {}, "emb": None if embedding is None else np.asarray(embedding, np.float32)}
+def track_inputs(vocal_features: dict | None, embedding, seg_features: list | None = None,
+                 seg_embeddings=None) -> dict:
+    """Entrada del clasificador para un tema: características + embedding medio y,
+    si el análisis los tiene, los mismos datos por segmento ('segs')."""
+    inp = {"feats": vocal_features or {}, "emb": None if embedding is None else np.asarray(embedding, np.float32)}
+    if seg_embeddings is not None and len(seg_embeddings):
+        sf = seg_features or [{}] * len(seg_embeddings)
+        inp["segs"] = [{"feats": f or {}, "emb": np.asarray(e, np.float32)} for f, e in zip(sf, seg_embeddings)]
+    return inp
+
+
+AGGREGATIONS = {
+    "media": "media de los segmentos (un vector por tema)",
+    "mediana": "mediana de la probabilidad de cada segmento",
+}
+
+
+def fit(start: "VocalClassifier", inputs: list[dict], labels: list[int], mode: str = "media") -> "VocalClassifier":
+    """Entrena con temas. 'mediana': cada segmento es un ejemplo con la etiqueta de su
+    tema (todos los segmentos de un tema van juntos: la validación agrupa por tema)."""
+    if mode == "mediana":
+        X, y = [], []
+        for inp, lab in zip(inputs, labels):
+            for seg in inp.get("segs") or [inp]:
+                X.append(seg)
+                y.append(lab)
+        m = start.trained(X, y)
+        m.trained_on = start.trained_on + len(inputs)
+    else:
+        m = start.trained(inputs, labels)
+    m.aggregation = mode
+    return m
+
+
+def predict_track(model: "VocalClassifier", inp: dict) -> float | None:
+    if model.aggregation == "mediana" and inp.get("segs"):
+        ps = [p for p in (model.predict_proba(s) for s in inp["segs"]) if p is not None]
+        return float(np.median(ps)) if ps else None
+    return model.predict_proba(inp)
+
+
+def decide(prob: float | None, threshold: float, low: float, high: float) -> str | None:
+    """'vocal', 'melodia' o 'dudoso' (probabilidad en la zona intermedia)."""
+    if prob is None:
+        return None
+    if low < prob < high:
+        return "dudoso"
+    return "vocal" if prob >= threshold else "melodia"
+
+
+def has_segments(inputs: list[dict]) -> bool:
+    return bool(inputs) and all(inp.get("segs") for inp in inputs)
 
 
 @dataclass
@@ -220,6 +269,8 @@ class VocalClassifier:
     description: str = ""
     feature_names: list[str] = field(default_factory=lambda: list(ALL_FEATURES))
     l2: float = 50.0
+    aggregation: str = "media"     # ver AGGREGATIONS
+    clip: float = 4.0              # valores estandarizados recortados a ±clip
 
     # -- persistencia
     @classmethod
@@ -237,7 +288,8 @@ class VocalClassifier:
     def __eq__(self, other):
         return isinstance(other, VocalClassifier) and all(
             getattr(self, k) == getattr(other, k) for k in
-            ("weights", "bias", "mean", "std", "threshold", "trained_on", "description", "feature_names", "l2"))
+            ("weights", "bias", "mean", "std", "threshold", "trained_on", "description", "feature_names", "l2",
+             "aggregation", "clip"))
 
     # -- uso
     def vector(self, inp: dict) -> np.ndarray | None:
@@ -257,7 +309,11 @@ class VocalClassifier:
         x = self.vector(inp)
         if x is None:
             return None
-        z = float(((x - np.array(self.mean)) / np.array(self.std)) @ np.array(self.weights) + self.bias)
+        xs = (x - np.array(self.mean)) / np.array(self.std)
+        if self.clip:
+            # un valor muy fuera de lo visto al entrenar no puede decidir él solo
+            xs = np.clip(xs, -self.clip, self.clip)
+        z = float(xs @ np.array(self.weights) + self.bias)
         return float(_sigmoid(z))
 
     def predict(self, inp: dict, threshold: float | None = None) -> str | None:
@@ -288,9 +344,10 @@ class VocalClassifier:
         mean, std = np.array(self.mean, float), np.array(self.std, float)
         if refit_scaler:
             mean = X.mean(axis=0)
-            sd = X.std(axis=0)
-            std = np.where(sd > 1e-6, sd, 1.0)
+            std = robust_std(X, self.feature_names)
         Xs = (X - mean) / std
+        if self.clip:
+            Xs = np.clip(Xs, -self.clip, self.clip)
         w0 = np.array(self.weights, float)
         b0 = float(self.bias)
         lam = self.l2 if l2 is None else l2
@@ -309,7 +366,22 @@ class VocalClassifier:
         return VocalClassifier(weights=w.tolist(), bias=b, mean=mean.tolist(), std=std.tolist(),
                                threshold=self.threshold, trained_on=self.trained_on + len(y),
                                description=self.description, feature_names=list(self.feature_names),
-                               l2=self.l2)
+                               l2=self.l2, aggregation=self.aggregation, clip=self.clip)
+
+
+def robust_std(X: np.ndarray, names: list[str]) -> np.ndarray:
+    """Desviación con suelo. Con pocos temas, una característica que casi no varía
+    entre ellos tendría una desviación diminuta: en una carpeta nueva se dispararía
+    y mandaría todos los temas a un lado. Suelo: la mitad de la mediana de las
+    desviaciones de su grupo (embeddings por un lado, clases de voz por otro)."""
+    sd = X.std(axis=0)
+    out = sd.copy()
+    is_emb = np.array([n[0] == "e" and n[1:].isdigit() for n in names])
+    for mask in (is_emb, ~is_emb):
+        if mask.any():
+            floor = max(0.5 * float(np.median(sd[mask])), 1e-3)
+            out[mask] = np.maximum(sd[mask], floor)
+    return out
 
 
 def empty_classifier(feature_names: list[str] | None = None, l2: float = 50.0) -> VocalClassifier:

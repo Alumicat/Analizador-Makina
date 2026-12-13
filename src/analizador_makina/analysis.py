@@ -49,27 +49,33 @@ def analyze_file(track_id: int, path: str, duration: float | None, positions: li
     try:
         if not duration:
             duration = audio_io.probe_duration(path) or 0.0
-        segs = []
+        segs, seg_pos = [], []
         for start, dur in audio_io.fragment_starts(duration, positions, seconds):
             y = audio_io.decode_segment(path, start, dur, SR)
             if len(y) > SR:
                 segs.append(y)
+                seg_pos.append([round(start, 2), round(dur, 2)])
         if not segs:
             raise audio_io.AudioError("No se pudo decodificar audio")
         bpm_raw, bpm_conf = tempo.estimate_tempo(segs, SR)
         key, key_conf = musical_key.estimate_key(segs, SR)
         yn = get_yamnet()
-        frag_voice, embs = [], []
+        frag_voice, embs, seg_embs, seg_feats = [], [], [], []
         for y in segs:
             scores, emb = yn.run(y)
-            frag_voice.append(yn.voice_tracks(scores))
+            fv = yn.voice_tracks(scores)
+            frag_voice.append(fv)
             if len(emb):
                 embs.append(emb)
+                seg_embs.append(emb.mean(axis=0))
+                seg_feats.append(vocal.voice_features([fv]))
         feats = vocal.voice_features(frag_voice)
         emb_mean = np.concatenate(embs).mean(axis=0) if embs else None
         out.update(bpm_raw=bpm_raw, bpm_confidence=bpm_conf, key=key, key_confidence=key_conf,
                    vocal_features=feats, duration=duration,
-                   embedding=emb_mean.astype(np.float32) if emb_mean is not None else None)
+                   embedding=emb_mean.astype(np.float32) if emb_mean is not None else None,
+                   seg_embeddings=np.array(seg_embs, np.float32) if seg_embs else None,
+                   seg_features=seg_feats, seg_positions=seg_pos[:len(seg_embs)])
         if want_fingerprint:
             try:
                 fp, fp_dur = chromaprint.fpcalc(path)

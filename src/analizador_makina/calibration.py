@@ -72,7 +72,11 @@ class Report:
     proposed_threshold: float | None = None
     current_accuracy: float | None = None      # modelo actual sobre las referencias
     heldout_accuracy: float | None = None      # reentrenado, solo temas apartados
-    validation: object | None = None           # validation.ValidationResult
+    validation: object | None = None           # validation.ValidationResult del modo elegido
+    mode_results: dict = field(default_factory=dict)   # modo -> ValidationResult
+    chosen_mode: str | None = None
+    library_distribution: dict | None = None   # resto de la biblioteca con el modelo propuesto
+    old_refs: int = 0
     proposed_bpm_min: float | None = None
     proposed_bpm_max: float | None = None
     warnings: list[str] = field(default_factory=list)
@@ -106,7 +110,8 @@ class Report:
 
 def _ref_rows(conn):
     return conn.execute(
-        """SELECT t.*, a.bpm_raw, a.vocal_features, a.embedding, a.fingerprint, i.year AS ident_year, i.confidence AS ident_conf
+        """SELECT t.*, a.bpm_raw, a.vocal_features, a.embedding, a.fingerprint, a.seg_embeddings, a.seg_features,
+                  a.analysis_version, i.year AS ident_year, i.confidence AS ident_conf
            FROM tracks t LEFT JOIN analysis a ON a.track_id=t.id LEFT JOIN ident i ON i.track_id=t.id
            WHERE t.is_reference=1 AND t.status != 'not_found'""").fetchall()
 
@@ -120,7 +125,9 @@ def _balanced_acc(probs, labels, t) -> float:
 
 def compute(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None = None) -> Report:
     clf = clf or library.load_classifier()
-    start = clf or vocal.empty_classifier()
+    # Se entrena SIEMPRE desde el modelo base (o vacío), nunca desde el modelo del usuario:
+    # ese ya vio estas referencias y la validación saldría optimista.
+    start = library.load_base_classifier() or vocal.empty_classifier()
     rows = _ref_rows(conn)
     rep = Report(n_refs=len(rows))
     feats, labels, items = [], [], []
@@ -134,7 +141,7 @@ def compute(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None = No
         # tipo (sin modelo entrenado, la predicción actual cuenta como fallo)
         if "vtype" in ver and r["vtype"] in ("melodia", "vocal") and f:
             truth = 1 if r["vtype"] == "vocal" else 0
-            p = clf.predict_proba(f) if clf is not None else None
+            p = vocal.predict_track(clf, f) if clf is not None else None
             pred = None if p is None else int(p >= cfg.vocal_threshold)
             if truth:
                 rep.vocal_total += 1
@@ -175,22 +182,62 @@ def compute(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None = No
                             f"con el tipo confirmado (hay {n_mel} y {n_voc}). No se propone reentrenar.")
     else:
         if clf is not None:
-            before = [clf.predict_proba(f) for f in feats]
+            before = [vocal.predict_track(clf, f) for f in feats]
             rep.current_accuracy = _balanced_acc(before, labels, cfg.vocal_threshold)
         groups = validation.duplicate_groups(items)
-        val = validation.validate(start, feats, labels, groups, k_outer=10, k_inner=3)
-        rep.validation = val
-        if val.error:
+        modes = ["media"] + (["mediana"] if vocal.has_segments(feats) else [])
+        old = sum(1 for it in items if (it.get("analysis_version") or 1) < db.ANALYSIS_VERSION)
+        if old:
+            rep.old_refs = old
+            rep.warnings.append(f"{old} referencias se analizaron con la versión anterior (sin las 6 ventanas): "
+                                "pulsa 'Reanalizar referencias' para comparar también la mediana por ventana.")
+        for mode in modes:
+            rep.mode_results[mode] = validation.validate(start, feats, labels, groups, k_outer=10, k_inner=3,
+                                                         mode=mode)
+        ok = {m: v for m, v in rep.mode_results.items() if not v.error}
+        if not ok:
+            val = rep.mode_results["media"]
+            rep.validation = val
             rep.warnings.append(val.error + " No se propone reentrenar.")
             return _bpm_proposal(rep, verified_bpms)
+        # la mejor por acierto equilibrado en temas apartados; a igualdad, la más simple (media)
+        best = max(ok, key=lambda m: (round(ok[m].balanced or 0, 6), m == "media"))
+        val = ok[best]
+        rep.chosen_mode = best
+        rep.validation = val
         rep.heldout_accuracy = val.balanced
-        t = validation.final_threshold(start, feats, labels, groups, k_inner=5)
+        voc = sum(t.pred for t in val.tracks) / max(len(val.tracks), 1)
+        if voc > 0.85 or voc < 0.15:
+            rep.warnings.append(f"En la validación casi todo cae a un lado ({val.side_summary()}): "
+                                "revisa que los tipos confirmados sean correctos y añade más referencias.")
+        t = validation.final_threshold(start, feats, labels, groups, k_inner=5, mode=best)
         rep.proposed_threshold = t
-        new = start.trained(feats, labels)
+        new = vocal.fit(start, feats, labels, best)
         new.threshold = t
-        new.description = f"Calibrado con {len(labels)} temas de referencia"
+        new.description = (f"Calibrado con {len(labels)} temas de referencia ({vocal.AGGREGATIONS[best]}); "
+                           f"acierto en temas apartados {100 * (val.balanced or 0):.0f} %")
         rep.proposed_classifier = new
+        rep.library_distribution = _distribution(conn, new, cfg, t)
     return _bpm_proposal(rep, verified_bpms)
+
+
+def _distribution(conn, model, cfg, threshold) -> dict:
+    """Cómo quedaría el resto de la biblioteca con el modelo propuesto."""
+    low, high = _doubt_zone(cfg, threshold)
+    out = {"vocal": 0, "melodia": 0, "dudoso": 0}
+    for r in conn.execute("""SELECT a.vocal_features, a.embedding, a.seg_embeddings, a.seg_features FROM analysis a
+                             JOIN tracks t ON t.id=a.track_id WHERE t.is_reference=0 AND a.embedding IS NOT NULL
+                             LIMIT 3000"""):
+        d = vocal.decide(vocal.predict_track(model, library.track_inputs_from_row(r)), threshold, low, high)
+        if d:
+            out[d] += 1
+    return out
+
+
+def _doubt_zone(cfg, threshold) -> tuple[float, float]:
+    """La zona de dudosos se centra en el umbral, con la anchura configurada."""
+    half = (cfg.doubt_high - cfg.doubt_low) / 2
+    return max(0.0, threshold - half), min(1.0, threshold + half)
 
 
 def _bpm_proposal(rep: Report, verified_bpms: list[float]) -> Report:
@@ -208,6 +255,7 @@ def apply(conn, cfg: config_mod.Config, rep: Report, accept_classifier: bool, ac
     if accept_classifier and rep.proposed_classifier is not None:
         rep.proposed_classifier.save(library.user_model_path())
         cfg.vocal_threshold = float(rep.proposed_threshold)
+        cfg.doubt_low, cfg.doubt_high = _doubt_zone(cfg, cfg.vocal_threshold)
     if accept_bpm and rep.proposed_bpm_min is not None:
         cfg.bpm_min = rep.proposed_bpm_min
         cfg.bpm_max = rep.proposed_bpm_max

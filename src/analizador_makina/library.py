@@ -48,11 +48,24 @@ def load_classifier() -> vocal.VocalClassifier | None:
     return None
 
 
+def load_base_classifier() -> vocal.VocalClassifier | None:
+    """Solo el modelo base incluido en la app (nunca el del usuario)."""
+    p = base_model_path()
+    if os.path.exists(p):
+        try:
+            clf = vocal.VocalClassifier.load(p)
+            return clf if clf.trained_on > 0 else None
+        except (OSError, ValueError, TypeError) as e:
+            log.warning("Modelo base dañado: %s", e)
+    return None
+
+
 def apply_analysis(conn, track_id: int, res: dict, cfg: config_mod.Config,
                    clf: vocal.VocalClassifier | None, commit: bool = True) -> None:
     """Guarda el análisis y actualiza BPM, tono y tipo, salvo los manuales."""
-    inp = vocal.track_inputs(res.get("vocal_features"), res.get("embedding"))
-    prob = clf.predict_proba(inp) if clf is not None else None
+    inp = vocal.track_inputs(res.get("vocal_features"), res.get("embedding"),
+                             res.get("seg_features"), res.get("seg_embeddings"))
+    prob = vocal.predict_track(clf, inp) if clf is not None else None
     res["vocal_prob"] = prob
     db.save_analysis(conn, track_id, res, commit=False)
     bpm = analysis_bpm(res.get("bpm_raw"), cfg)
@@ -60,8 +73,8 @@ def apply_analysis(conn, track_id: int, res: dict, cfg: config_mod.Config,
         db.set_field(conn, track_id, "bpm", bpm, "analysis", commit=False)
     if res.get("key"):
         db.set_field(conn, track_id, "musical_key", res["key"], "analysis", commit=False)
-    if prob is not None:
-        vt = "vocal" if prob >= cfg.vocal_threshold else "melodia"
+    vt = vocal.decide(prob, cfg.vocal_threshold, cfg.doubt_low, cfg.doubt_high)
+    if vt is not None:
         db.set_field(conn, track_id, "vtype", vt, "analysis", commit=False)
     if res.get("duration"):
         conn.execute("UPDATE tracks SET duration=COALESCE(duration, ?) WHERE id=?", (res["duration"], track_id))
@@ -76,25 +89,36 @@ def analysis_bpm(bpm_raw, cfg) -> float | None:
 
 
 def track_inputs_from_row(r) -> dict:
-    return vocal.track_inputs(json.loads(r["vocal_features"] or "{}"), db.emb_from_blob(r["embedding"]))
+    keys = r.keys() if hasattr(r, "keys") else []
+    segs = db.segs_from_blob(r["seg_embeddings"]) if "seg_embeddings" in keys else None
+    sf = json.loads(r["seg_features"]) if "seg_features" in keys and r["seg_features"] else None
+    return vocal.track_inputs(json.loads(r["vocal_features"] or "{}"), db.emb_from_blob(r["embedding"]), sf, segs)
 
 
 def recompute_from_analysis(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None) -> int:
-    """Tras cambiar umbral, rango de BPM o modelo: recalcula sin volver a analizar."""
+    """Tras cambiar umbral, zona de dudosos, rango de BPM o modelo: recalcula sin volver a analizar."""
     n = 0
-    for r in conn.execute("SELECT track_id, bpm_raw, vocal_features, embedding FROM analysis").fetchall():
-        prob = clf.predict_proba(track_inputs_from_row(r)) if clf is not None else None
+    for r in conn.execute("""SELECT track_id, bpm_raw, vocal_features, embedding, seg_embeddings, seg_features
+                             FROM analysis""").fetchall():
+        prob = vocal.predict_track(clf, track_inputs_from_row(r)) if clf is not None else None
         conn.execute("UPDATE analysis SET vocal_prob=? WHERE track_id=?", (prob, r["track_id"]))
         conn.execute("UPDATE tracks SET vocal_prob=? WHERE id=?", (prob, r["track_id"]))
         bpm = analysis_bpm(r["bpm_raw"], cfg)
         if bpm is not None:
             db.set_field(conn, r["track_id"], "bpm", bpm, "analysis", commit=False)
-        if prob is not None:
-            db.set_field(conn, r["track_id"], "vtype", "vocal" if prob >= cfg.vocal_threshold else "melodia",
-                         "analysis", commit=False)
+        vt = vocal.decide(prob, cfg.vocal_threshold, cfg.doubt_low, cfg.doubt_high)
+        if vt is not None:
+            db.set_field(conn, r["track_id"], "vtype", vt, "analysis", commit=False)
         n += 1
     conn.commit()
     return n
+
+
+def old_analysis_ids(conn) -> list[int]:
+    """Temas analizados con una versión anterior (sin segmentos)."""
+    return [r[0] for r in conn.execute(
+        "SELECT a.track_id FROM analysis a JOIN tracks t ON t.id=a.track_id "
+        "WHERE a.analysis_version < ? AND t.status='ok'", (db.ANALYSIS_VERSION,))]
 
 
 class AnalysisRunner:

@@ -10,6 +10,9 @@
   python -m analizador_makina.cli identificar --db f.sqlite [--discogs TOKEN]
       Identificación online y porcentaje de temas identificados.
 
+  python -m analizador_makina.cli diagnostico datos_diagnostico.zip
+      Compara las formas de agregar las ventanas con los datos exportados desde Calibración.
+
   python -m analizador_makina.cli bpm --db f.sqlite --referencia bpm.csv
       Compara el BPM estimado con un CSV "archivo;bpm".
 """
@@ -41,7 +44,8 @@ def _labeled(conn):
     out = []
     for r in conn.execute(
             """SELECT t.id, t.path, t.filename, t.identity, t.artist, t.title, a.fingerprint,
-                      a.vocal_features, a.embedding, a.bpm_raw, a.seconds, m.value AS label
+                      a.vocal_features, a.embedding, a.seg_embeddings, a.seg_features, a.bpm_raw, a.seconds,
+                      m.value AS label
                FROM tracks t JOIN analysis a ON a.track_id=t.id
                JOIN meta m ON m.key = 'label:' || t.id"""):
         out.append(r)
@@ -78,10 +82,13 @@ def evaluate_candidates(conn) -> list[dict]:
         ("C", "Embeddings YAMNet + logística (1024 valores)", vocal.EMB_NAMES, 50.0),
         ("D", "Embeddings + clases de voz (1033 valores)", vocal.ALL_FEATURES, 50.0),
     ]
+    if vocal.has_segments(inputs):
+        candidates.append(("E", "Embeddings + clases, mediana de las 6 ventanas", vocal.ALL_FEATURES, 50.0))
     for code, name, feats, l2 in candidates:
         start = vocal.empty_classifier(feats, l2=l2)
-        val = validation.validate(start, inputs, y, groups)
-        results.append({"nombre": f"{code}. {name}", "val": val, "features": feats, "l2": l2})
+        mode = "mediana" if code == "E" else "media"
+        val = validation.validate(start, inputs, y, groups, mode=mode)
+        results.append({"nombre": f"{code}. {name}", "val": val, "features": feats, "l2": l2, "mode": mode})
     for r in results:
         r["rows"] = rows
     return results
@@ -194,6 +201,23 @@ def cmd_entrenar(args):
     return 0
 
 
+def cmd_diagnostico(args):
+    """Compara media y mediana con los datos exportados por un usuario (sin su música)."""
+    from . import diagnostics
+
+    inputs, y, ids = diagnostics.load(args.archivo)
+    print(f"{len(y)} temas con tipo del usuario ({sum(y)} vocales, {len(y) - sum(y)} melodías)")
+    groups = list(range(len(y)))    # los ids ya son únicos por tema
+    for mode in ("media", "mediana"):
+        if mode == "mediana" and not vocal.has_segments(inputs):
+            print("mediana: el archivo no tiene ventanas (análisis anterior a 0.2.0)")
+            continue
+        for feats_name, feats in (("embeddings+clases", vocal.ALL_FEATURES), ("solo clases", vocal.FEATURE_NAMES)):
+            val = validation.validate(vocal.empty_classifier(feats), inputs, y, groups, mode=mode)
+            print(f"\n[{mode} · {feats_name}] " + (val.error or val.summary() + "\n  " + val.side_summary()))
+    return 0
+
+
 def cmd_identificar(args):
     from .online import identify
 
@@ -249,6 +273,9 @@ def main(argv=None):
     i.add_argument("--db", default="prototipo.sqlite")
     i.add_argument("--discogs", default=None, help="token de Discogs ('' para desactivarlo)")
     i.set_defaults(func=cmd_identificar)
+    d = sub.add_parser("diagnostico")
+    d.add_argument("archivo")
+    d.set_defaults(func=cmd_diagnostico)
     b = sub.add_parser("bpm")
     b.add_argument("--db", default="prototipo.sqlite")
     b.add_argument("--referencia", required=True)
