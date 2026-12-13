@@ -172,11 +172,17 @@ class _RecLimiter:
     def __init__(self):
         self.pauses = []
 
-    def wait(self):
-        pass
+    def wait(self, should_stop=None, honor_rest=True):
+        return True
 
     def pause(self, s):
         self.pauses.append(s)
+
+    def rest(self, s):                      # descanso tras rendirse: se anota igual
+        self.pauses.append(s)
+
+    def resting_for(self):
+        return 0.0
 
 
 def _client(session, **kw):
@@ -244,3 +250,123 @@ def test_sin_red_no_pausa_el_servicio():
     with pytest.raises(http.OfflineError):
         _client(Down()).request_json("GET", "https://musicbrainz.org/ws/2/x", limiter=lim)
     assert lim.pauses == []
+
+
+# ------------------------------------------------------------------ revisión: descanso del servicio
+def test_descanso_no_bloquea_consultas_manuales():
+    """El descanso de 60 s lo respeta la cola en segundo plano, no lo que pide el usuario a mano."""
+    import time
+
+    from analizador_makina.online import http
+    lim = http.RateLimiter(1000.0)
+    lim.rest(30)
+    t = time.monotonic()
+    assert lim.wait(honor_rest=False) is True
+    assert time.monotonic() - t < 1
+
+    class Ok:
+        headers = {}
+
+        def request(self, *a, **k):
+            class R:
+                status_code = 200
+                headers = {}
+                text = ""
+
+                def json(self):
+                    return {"ok": 1}
+            return R()
+    t = time.monotonic()
+    assert _client(Ok(), giveup_pause=0).request_json("GET", "https://api.discogs.com/x", limiter=lim) == {"ok": 1}
+    assert time.monotonic() - t < 1
+
+
+def test_descanso_se_interrumpe_al_cancelar():
+    import time
+
+    import pytest
+
+    from analizador_makina.online import http
+    lim = http.RateLimiter(1000.0)
+    lim.rest(30)
+    t = time.monotonic()
+    assert lim.wait(should_stop=lambda: True) is False
+    c = _client(_Always503(), should_stop=lambda: True)
+    with pytest.raises(http.Cancelled):
+        c.request_json("GET", "https://musicbrainz.org/ws/2/x", limiter=lim)
+    assert time.monotonic() - t < 1
+
+
+def test_descanso_avisa_de_la_espera():
+    import time
+
+    from analizador_makina.online import http
+    lim = http.RateLimiter(1000.0)
+    lim.rest(1.2)                           # solo se avisa de esperas de más de 1 s
+    seen = []
+
+    class Ok:
+        headers = {}
+
+        def request(self, *a, **k):
+            class R:
+                status_code = 200
+                headers = {}
+                text = ""
+
+                def json(self):
+                    return {}
+            return R()
+    c = _client(Ok(), on_wait=lambda name, s: seen.append((name, round(s))))
+    c.request_json("GET", "https://musicbrainz.org/ws/2/x", limiter=lim)
+    assert seen and seen[0][0].startswith("MusicBrainz")
+
+
+def test_cancelar_durante_el_descanso_deja_el_tema_pendiente(tmp_path, monkeypatch):
+    from analizador_makina import config
+    from analizador_makina.online import http
+    from analizador_makina.online.identify import Identifier
+
+    conn = db.connect(library.db_path())
+    _fake_mp3(tmp_path / "x.mp3")
+    from analizador_makina import scanner
+    db.add_folder(conn, str(tmp_path))
+    scanner.scan_folder(conn, str(tmp_path))
+    tid = conn.execute("SELECT id FROM tracks").fetchone()[0]
+    conn.execute("UPDATE tracks SET status='ok', analyzed=1 WHERE id=?", (tid,))
+    db.enqueue(conn, [tid], "identify")
+    conn.commit()
+    cfg = config.load()
+    cfg.online_enabled = True
+    ident = Identifier(conn, cfg)
+    ident.offline = False
+
+    def boom(tid):
+        raise http.Cancelled("cancelado")
+    monkeypatch.setattr(ident, "identify_track", boom)
+    before = conn.execute("SELECT year_status FROM tracks").fetchone()[0]
+    assert ident.process_pending() == "detenido"
+    assert conn.execute("SELECT year_status FROM tracks").fetchone()[0] == before
+    assert conn.execute("SELECT COUNT(*) FROM queue WHERE task='identify'").fetchone()[0] == 1
+
+
+def test_un_error_en_una_carpeta_no_corta_las_demas(tmp_path, monkeypatch, caplog):
+    from analizador_makina import scanner
+    from analizador_makina.gui import workers
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    _fake_mp3(b / "dos.mp3")
+    real = scanner.scan_folder
+
+    def flaky(conn, folder, **kw):
+        if folder == str(a):
+            raise PermissionError("acceso denegado")
+        return real(conn, folder, **kw)
+    monkeypatch.setattr(workers.scanner, "scan_folder", flaky)
+    w = workers.ScanWorker([str(a), str(b)])
+    got = []
+    w.finished_scan.connect(got.append)
+    w.run()
+    assert got[0]["new"] == 1 and got[0]["error"] >= 1

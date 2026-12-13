@@ -15,7 +15,11 @@ de GitHub salen de aquí.
 - **MusicBrainz (y AcoustID y Discogs) cuando responden «ocupado» (HTTP 503/429)**: los reintentos se
   espacian 2, 4, 8 y 16 s (el `Retry-After` del servidor es el mínimo) y, si un tema agota los intentos,
   el servicio descansa 60 s antes de la siguiente petición. Ese tema queda «Pendiente de reintento»
-  y se vuelve a buscar en el siguiente escaneo, como antes.
+  y se vuelve a buscar en el siguiente escaneo, como antes. Mientras dura esa espera la barra de estado
+  lo dice («MusicBrainz … está ocupado: se espera N s») y **Cancelar** o cerrar la ventana responden al
+  momento (el tema se queda en la cola sin cambios). Las consultas que lanzas tú a mano (asistente de
+  Discogs, enlace de Discogs) no esperan ese descanso.
+- Si una carpeta da un error inesperado al escanear, se registra y se sigue con las demás.
 - La Release de GitHub se titula «Ordena tu música X.Y.Z».
 
 Sin cambios en la base de datos ni en la configuración: no hay migración.

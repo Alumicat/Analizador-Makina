@@ -33,14 +33,18 @@ class ScanWorker(QThread):
                 def prog(i, path):
                     self.progress.emit(count + i, path)
 
-                st = scanner.scan_folder(conn, f, progress=prog, should_stop=self._stop.is_set)
+                try:
+                    st = scanner.scan_folder(conn, f, progress=prog, should_stop=self._stop.is_set)
+                except Exception:  # noqa: BLE001
+                    # un fallo en una carpeta no deja sin escanear las demás
+                    log.exception("Error escaneando %s", f)
+                    total["error"] += 1
+                    continue
                 count += sum(v for k, v in st.items() if k not in ("not_found", "retry"))
                 for k, v in st.items():
                     total[k] = total.get(k, 0) + v
                 if self._stop.is_set():
                     break
-        except Exception:  # noqa: BLE001
-            log.exception("Error escaneando")
         finally:
             conn.close()
         self.finished_scan.emit(total)
@@ -121,6 +125,8 @@ class IdentifyWorker(QThread):
                 if ident.offline:
                     result = "desactivada"
                     break
+                ident.client.on_wait = lambda name, secs: self.status.emit(
+                    f"{name} está ocupado: se espera {secs:.0f} s antes de seguir")
                 pending = len(ident.pending_ids(1_000_000, self.folder))
                 if pending:
                     self.status.emit(f"Identificando año online: {pending} pendientes")

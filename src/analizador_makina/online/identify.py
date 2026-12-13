@@ -21,7 +21,7 @@ from ..config import Config
 from ..filename_parser import alt_query, same_artist, same_title, search_text, split_search_text
 from . import acoustid, discogs, musicbrainz
 from .. import genres, review
-from .http import Client, OfflineError, ServiceError
+from .http import Cancelled, Client, OfflineError, ServiceError
 
 log = logging.getLogger("analizador.identify")
 
@@ -75,6 +75,8 @@ class Identifier:
         """
         if self.offline:
             return "sin conexión"
+        if should_stop is not None:
+            self.client.should_stop = should_stop     # las esperas a un servicio se pueden cancelar
         done = 0
         total = len(self.pending_ids(limit, folder))
         while done < limit:
@@ -93,6 +95,8 @@ class Identifier:
                     self.identify_track(tid)
                     self.conn.execute("UPDATE tracks SET ident_error=NULL WHERE id=? AND locked=0", (tid,))
                     db.task_done(self.conn, tid, "identify")
+                except Cancelled:
+                    return "detenido"      # el tema sigue en la cola tal cual
                 except OfflineError as e:
                     log.warning("Sin conexión; la identificación se retomará más tarde: %s", e)
                     db.mark_retry(self.conn, tid, str(e))
