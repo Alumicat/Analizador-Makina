@@ -11,6 +11,13 @@ de GitHub salen de aquí.
   «Error en el análisis» y marcar un tema como escuchado fallaba. Ahora la identificación guarda antes de
   esperar a la red y no bloquea nada.
 
+### Identificación
+- **Discogs antes que MusicBrainz** en la búsqueda por título (si Discogs está conectado). MusicBrainz
+  solo se consulta si Discogs no encuentra el tema con seguridad. Antes, con MusicBrainz caído (HTTP 503)
+  Discogs no llegaba a consultarse y el tema quedaba pendiente. La huella acústica (AcoustID) sigue
+  siendo lo primero. Si Discogs no está seguro y MusicBrainz falla, el tema queda «Pendiente de
+  reintento» como antes.
+
 Ni la base de datos ni la configuración cambian.
 
 ## [0.2.4] - 2026-12-13

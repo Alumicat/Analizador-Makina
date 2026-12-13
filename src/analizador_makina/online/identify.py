@@ -243,19 +243,21 @@ class Identifier:
         return out
 
     def _text_search(self, artist, title, duration, candidates: list) -> tuple[list, list]:
+        """Discogs primero (si está conectado); MusicBrainz solo si Discogs no da una
+        coincidencia segura. Así un MusicBrainz caído o saturado no impide identificar."""
         high = []
-        recs = musicbrainz.search_recordings(self.client, artist, title)
-        mb = [c for c in musicbrainz.candidates_from_recordings(recs)
-              if same_title(c["title"], title) and (not artist or same_artist(c["artist"], artist))]
-        for c in mb:
-            if self._duration_ok(c.get("duration"), duration):
-                high.append(c)
-        candidates += mb
         dc = []
         if self.use_discogs:
             dc = self._discogs(artist, title, duration)
             candidates += dc
             high += [c for c in dc if c.get("_high")]
+            if high:
+                return high, dc
+        recs = musicbrainz.search_recordings(self.client, artist, title)
+        mb = [c for c in musicbrainz.candidates_from_recordings(recs)
+              if same_title(c["title"], title) and (not artist or same_artist(c["artist"], artist))]
+        high += [c for c in mb if self._duration_ok(c.get("duration"), duration)]
+        candidates += mb
         return high, dc
 
     @staticmethod

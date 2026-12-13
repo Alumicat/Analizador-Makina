@@ -73,6 +73,9 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 - La identificación confirmaba tarde un `UPDATE tracks SET last_search`: la transacción quedaba abierta
   durante los reintentos a MusicBrainz (más de 30 s) y el análisis y la interfaz fallaban con
   «database is locked». Ahora se confirma antes de ir a la red (`tests/test_v025.py`).
+- Búsqueda por texto: Discogs primero; MusicBrainz solo sin coincidencia segura de Discogs
+  (`Identifier._text_search`). Con un resultado seguro de Discogs no se mira MusicBrainz, así que una
+  edición más antigua que solo estuviera en MusicBrainz no se vería (aceptado; «Buscar de nuevo»).
 
 ## 0.2.4
 
