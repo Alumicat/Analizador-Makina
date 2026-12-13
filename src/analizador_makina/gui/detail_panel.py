@@ -1,17 +1,81 @@
-"""Panel de detalle del tema seleccionado: datos con su origen, candidatas de año y comentario."""
+"""Panel de detalle del tema seleccionado: datos con su origen, tipo, género, búsqueda,
+enlace de Discogs, candidatas de año y comentario."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QFormLayout, QHBoxLayout, QHeaderView, QLabel,
-                               QPlainTextEdit, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtCore import QThread, Qt, Signal
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import db, platform_utils, review
+from .. import APP_NAME, db, genres, platform_utils, review
+from ..filename_parser import search_text
 from ..musical_key import camelot_name
 from .table_model import TYPE_LABELS, fmt_duration, year_origin
 
 SOURCE_NAMES = {"acoustid": "AcoustID", "musicbrainz": "MusicBrainz", "discogs": "Discogs",
                 "filename": "Nombre de archivo"}
+
+
+class DiscogsLinkWorker(QThread):
+    """Consulta un enlace de Discogs en segundo plano (con su propia conexión a la BD)."""
+    done = Signal(object, str)       # LinkInfo | None, mensaje de error
+
+    def __init__(self, url: str, wanted_title: str | None, parent=None):
+        super().__init__(parent)
+        self.url, self.wanted = url, wanted_title
+
+    def run(self):
+        from .. import discogs_account, discogs_link, library
+        from ..online.http import Client
+
+        conn = db.connect(library.db_path())
+        try:
+            info = discogs_link.fetch(Client(conn, max_retries=2), discogs_account.get_token() or None,
+                                      self.url, self.wanted)
+            self.done.emit(info, "")
+        except discogs_link.LinkError as e:
+            self.done.emit(None, str(e))
+        except Exception as e:  # noqa: BLE001
+            self.done.emit(None, f"No se pudo consultar Discogs: {e}")
+        finally:
+            conn.close()
+
+
+class TrackChoiceDialog(QDialog):
+    """El lanzamiento tiene varias pistas: se propone la que más se parece al título."""
+
+    def __init__(self, info, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Elegir la pista")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(f"<b>{info.artist}</b> — {info.url}<br>Este lanzamiento tiene {len(info.tracks)} "
+                             "pistas. Está marcada la que más se parece al título del tema; cámbiala si no es."))
+        self.list = QListWidget()
+        best = max(range(len(info.tracks)), key=lambda i: info.tracks[i].score)
+        for i, t in enumerate(info.tracks):
+            txt = f"{t.position}  {t.title}" + (f"  ({t.artist})" if t.artist and t.artist != info.artist else "")
+            txt += f"  {t.duration}" if t.duration else ""
+            it = QListWidgetItem(("★ " if i == best else "") + txt)
+            self.list.addItem(it)
+        self.list.setCurrentRow(best)
+        self.list.itemDoubleClicked.connect(lambda _it: self.accept())
+        lay.addWidget(self.list)
+        self.chk_master = QCheckBox("Usar el año de la primera edición (master)")
+        self.chk_master.setChecked(True)
+        self.has_master_choice = bool(info.master_year) and info.master_year != info.year
+        self.chk_master.setVisible(self.has_master_choice)
+        if self.has_master_choice:
+            self.chk_master.setText(f"Usar el año de la primera edición ({info.master_year}) en vez del de "
+                                    f"esta edición ({info.year or '—'})")
+        lay.addWidget(self.chk_master)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Aplicar")
+        bb.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.resize(560, 420)
 
 
 class DetailPanel(QWidget):
@@ -21,10 +85,12 @@ class DetailPanel(QWidget):
     reanalyze_requested = Signal(int)
     reidentify_requested = Signal(int)
 
-    def __init__(self, conn, parent=None):
+    def __init__(self, conn, cfg=None, parent=None):
         super().__init__(parent)
         self.conn = conn
+        self.cfg = cfg
         self.track_id: int | None = None
+        self._link_worker: DiscogsLinkWorker | None = None
         lay = QVBoxLayout(self)
         self.lbl_title = QLabel("Selecciona un tema")
         self.lbl_title.setWordWrap(True)
@@ -33,15 +99,70 @@ class DetailPanel(QWidget):
         lay.addWidget(self.lbl_title)
         form = QFormLayout()
         self.fields = {}
-        for key, label in [("year", "Año"), ("vtype", "Tipo"), ("bpm", "BPM"), ("musical_key", "Tono"),
-                           ("duration", "Duración"), ("quality", "Calidad"), ("path", "Archivo"),
-                           ("status", "Estado")]:
+        for key, label in [("year", "Año"), ("vtype", "Tipo"), ("genre", "Género"), ("label", "Sello"),
+                           ("bpm", "BPM"), ("musical_key", "Tono"), ("duration", "Duración"),
+                           ("quality", "Calidad"), ("path", "Archivo"), ("status", "Estado")]:
             w = QLabel("")
             w.setWordWrap(True)
             w.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.fields[key] = w
             form.addRow(label + ":", w)
+            if key == "vtype":
+                # B1: el tipo se corrige solo aquí, a propósito, con confirmación
+                row = QHBoxLayout()
+                self.cmb_type = QComboBox()
+                self.cmb_type.addItem("Melodía", "melodia")
+                self.cmb_type.addItem("Vocal", "vocal")
+                self.btn_type = QPushButton("Cambiar tipo...")
+                self.btn_type.setToolTip("Guarda el tipo elegido como dato manual (pide confirmación)")
+                self.btn_type.clicked.connect(self._change_type)
+                row.addWidget(self.cmb_type, 1)
+                row.addWidget(self.btn_type)
+                form.addRow("", row)
+            if key == "genre":
+                row = QHBoxLayout()
+                self.cmb_genre = QComboBox()
+                self.cmb_genre.setEditable(True)
+                self.cmb_genre.setToolTip("Elige de tu lista (se edita en Ajustes) o escribe otro")
+                self.btn_genre = QPushButton("Guardar")
+                self.btn_genre.clicked.connect(self._save_genre)
+                self.btn_genre_ok = QPushButton("✔ Confirmar")
+                self.btn_genre_ok.setToolTip("Confirma el género sugerido tal cual")
+                self.btn_genre_ok.clicked.connect(self._confirm_genre)
+                row.addWidget(self.cmb_genre, 1)
+                row.addWidget(self.btn_genre)
+                row.addWidget(self.btn_genre_ok)
+                form.addRow("", row)
         lay.addLayout(form)
+
+        # B6: texto de búsqueda editable
+        lay.addWidget(QLabel("<b>Texto de búsqueda</b> (artista - título, sin número de pista)"))
+        srow = QHBoxLayout()
+        self.ed_search = QLineEdit()
+        self.ed_search.setPlaceholderText("Artista - Título")
+        self.ed_search.returnPressed.connect(self._search_again)
+        self.btn_search = QPushButton("Buscar de nuevo")
+        self.btn_search.clicked.connect(self._search_again)
+        srow.addWidget(self.ed_search, 1)
+        srow.addWidget(self.btn_search)
+        lay.addLayout(srow)
+        self.lbl_search = QLabel("")
+        self.lbl_search.setWordWrap(True)
+        self.lbl_search.setStyleSheet("color:#777")
+        lay.addWidget(self.lbl_search)
+
+        # B4: enlace manual de Discogs
+        lay.addWidget(QLabel("<b>Enlace de Discogs</b> (release o master)"))
+        lrow = QHBoxLayout()
+        self.ed_link = QLineEdit()
+        self.ed_link.setPlaceholderText("https://www.discogs.com/release/123456-...")
+        self.ed_link.returnPressed.connect(self._use_link)
+        self.btn_link = QPushButton("Usar")
+        self.btn_link.setToolTip("Toma año, artista, título y sello de esa ficha (origen: manual (Discogs))")
+        self.btn_link.clicked.connect(self._use_link)
+        lrow.addWidget(self.ed_link, 1)
+        lrow.addWidget(self.btn_link)
+        lay.addLayout(lrow)
 
         lay.addWidget(QLabel("<b>Candidatas de año</b> (doble clic abre la ficha online)"))
         self.cands = QTableWidget(0, 4)
@@ -53,6 +174,7 @@ class DetailPanel(QWidget):
         self.cands.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.cands.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.cands.verticalHeader().setVisible(False)
+        self.cands.setMinimumHeight(110)
         self.cands.cellDoubleClicked.connect(self._open_candidate)
         lay.addWidget(self.cands, 2)
         crow = QHBoxLayout()
@@ -84,13 +206,17 @@ class DetailPanel(QWidget):
         b1 = QPushButton("Reanalizar")
         b1.setToolTip("Vuelve a analizar BPM, tono y tipo (los datos manuales se respetan)")
         b1.clicked.connect(lambda: self.track_id and self.reanalyze_requested.emit(self.track_id))
-        b2 = QPushButton("Reintentar año online")
+        b2 = QPushButton("Reintentar identificación")
         b2.clicked.connect(lambda: self.track_id and self.reidentify_requested.emit(self.track_id))
         row2.addWidget(b1)
         row2.addWidget(b2)
         lay.addLayout(row2)
         lay.addStretch(1)
         self.setEnabled(False)
+
+    # ------------------------------------------------------------------ mostrar
+    def _genre_list(self) -> list[str]:
+        return list(getattr(self.cfg, "genres", None) or genres.DEFAULT_GENRES)
 
     def show_track(self, track_id: int | None):
         self.track_id = track_id
@@ -102,6 +228,9 @@ class DetailPanel(QWidget):
                 w.setText("")
             self.cands.setRowCount(0)
             self.comment.setPlainText("")
+            self.ed_search.clear()
+            self.ed_link.clear()
+            self.lbl_search.setText("")
             return
         t = dict(t)
         ver = db.verified_fields(self.conn, track_id)
@@ -118,6 +247,20 @@ class DetailPanel(QWidget):
         self.fields["year"].setText(f"{yr or '—'}  <span style='color:#777'>({origin or 'pendiente'})</span>{warn}")
         prob = f" — prob. vocal {t['vocal_prob']*100:.0f} %" if t.get("vocal_prob") is not None else ""
         self.fields["vtype"].setText((TYPE_LABELS.get(t["vtype"]) or "Sin clasificar") + src("vtype") + prob)
+        self.cmb_type.setCurrentIndex(1 if t["vtype"] == "vocal" else 0)
+        g = t.get("genre") or ""
+        sug = " <i>sugerido</i>" if t.get("genre_src") == "suggested" else ""
+        self.fields["genre"].setText((g or "—") + (sug or src("genre")))
+        self.cmb_genre.blockSignals(True)
+        self.cmb_genre.clear()
+        items = self._genre_list()
+        if g and g not in items:
+            items.append(g)
+        self.cmb_genre.addItems(items)
+        self.cmb_genre.setCurrentText(g)
+        self.cmb_genre.blockSignals(False)
+        self.btn_genre_ok.setVisible(t.get("genre_src") == "suggested")
+        self.fields["label"].setText((t.get("label") or "—") + src("label"))
         self.fields["bpm"].setText(("—" if t["bpm"] is None else f"{t['bpm']:.2f}") + src("bpm"))
         k = t["musical_key"]
         self.fields["musical_key"].setText((f"{k} · {camelot_name(k)}" if k else "—") + src("musical_key"))
@@ -134,6 +277,17 @@ class DetailPanel(QWidget):
         st = {"ok": "Correcto", "not_found": "No encontrado (el archivo ya no está en su ruta)",
               "error": "Error: " + (t.get("error") or "")}[t["status"]]
         self.fields["status"].setText(st)
+        # texto de búsqueda: el del usuario o el que se usaría
+        self.ed_search.setText(t.get("search_text") or search_text(t.get("artist"), t.get("title")))
+        info = []
+        if t.get("search_text"):
+            info.append("Texto de búsqueda propio (manda sobre el nombre de archivo).")
+        if t.get("last_search"):
+            info.append(f"Última búsqueda: «{t['last_search']}»")
+        if t.get("ident_error"):
+            info.append(f"<span style='color:#b26a00'>⚠ {t['ident_error']}</span>")
+        self.lbl_search.setText("<br>".join(info))
+        self.ed_link.clear()
         self.cands.setRowCount(0)
         ranked = review.rank(db.get_candidates(self.conn, track_id))
         self._cand_rows = [c for _, c in ranked]
@@ -154,6 +308,102 @@ class DetailPanel(QWidget):
         self.btn_best.setEnabled(bool(ranked) and t["year_src"] not in ("manual", "discogs_manual"))
         self.comment.setPlainText(t["comment"] or "")
 
+    # ------------------------------------------------------------------ tipo y género
+    def _change_type(self):
+        if self.track_id is None:
+            return
+        t = db.get_track(self.conn, self.track_id)
+        new = self.cmb_type.currentData()
+        cur = TYPE_LABELS.get(t["vtype"]) or "sin clasificar"
+        if t["vtype"] == new and t["vtype_src"] == "manual":
+            return
+        if QMessageBox.question(
+                self, APP_NAME, f"¿Cambiar el tipo de «{t['title'] or t['filename']}»?\n\n"
+                f"Ahora: {cur}\nNuevo: {self.cmb_type.currentText()} (manual)\n\n"
+                "Un dato manual no lo cambia ningún análisis posterior.") != QMessageBox.Yes:
+            self.cmb_type.setCurrentIndex(1 if t["vtype"] == "vocal" else 0)
+            return
+        db.set_field(self.conn, self.track_id, "vtype", new, "manual")
+        self._emit_changed()
+
+    def _save_genre(self):
+        if self.track_id is None:
+            return
+        g = self.cmb_genre.currentText().strip()
+        db.set_field(self.conn, self.track_id, "genre", g or None, "manual")
+        self._emit_changed()
+
+    def _confirm_genre(self):
+        if self.track_id is None:
+            return
+        genres.confirm(self.conn, self.track_id)
+        self._emit_changed()
+
+    # ------------------------------------------------------------------ búsqueda
+    def _search_again(self):
+        if self.track_id is None:
+            return
+        t = db.get_track(self.conn, self.track_id)
+        text = self.ed_search.text().strip()
+        default = search_text(t["artist"], t["title"])
+        # solo se guarda si el usuario lo cambió (si no, sigue mandando el nombre/las etiquetas)
+        value = text if (text and text != default) else None
+        self.conn.execute("UPDATE tracks SET search_text=? WHERE id=?", (value, self.track_id))
+        self.conn.commit()
+        self.reidentify_requested.emit(self.track_id)
+        self.lbl_search.setText("Buscando de nuevo...")
+
+    # ------------------------------------------------------------------ enlace de Discogs
+    def _use_link(self):
+        from ..discogs_link import LinkError, parse_url
+
+        if self.track_id is None or (self._link_worker and self._link_worker.isRunning()):
+            return
+        url = self.ed_link.text().strip()
+        try:
+            parse_url(url)
+        except LinkError as e:
+            QMessageBox.warning(self, APP_NAME, str(e))
+            return
+        t = db.get_track(self.conn, self.track_id)
+        self.btn_link.setEnabled(False)
+        self.btn_link.setText("Consultando...")
+        self._link_tid = self.track_id
+        self._link_worker = DiscogsLinkWorker(url, t["title"], self)
+        self._link_worker.done.connect(self._link_done)
+        self._link_worker.start()
+
+    def _link_done(self, info, error: str):
+        from .. import discogs_link
+
+        self.btn_link.setEnabled(True)
+        self.btn_link.setText("Usar")
+        if info is None:
+            QMessageBox.warning(self, APP_NAME, error)
+            return
+        tid = self._link_tid
+        track, use_master = None, True
+        if len(info.tracks) == 1:
+            track = info.tracks[0]
+            if info.master_year and info.year and info.master_year != info.year:
+                use_master = QMessageBox.question(
+                    self, APP_NAME, f"Esta edición es de {info.year}, pero la primera edición (master) es de "
+                    f"{info.master_year}.\n¿Usar {info.master_year}?") == QMessageBox.Yes
+        elif info.tracks:
+            dlg = TrackChoiceDialog(info, self)
+            if not dlg.exec():
+                return
+            track = info.tracks[dlg.list.currentRow()]
+            use_master = dlg.chk_master.isChecked() if dlg.has_master_choice else True
+        applied = discogs_link.apply(self.conn, self.cfg, tid, info, track, use_master)
+        names = {"year": "Año", "artist": "Artista", "title": "Título", "label": "Sello", "genre": "Género sugerido"}
+        msg = "\n".join(f"{names[k]}: {v}" for k, v in applied.items() if v)
+        self.changed.emit(tid)
+        if self.track_id == tid:
+            self.show_track(tid)
+        QMessageBox.information(self, APP_NAME, "Aplicado desde Discogs (origen: manual (Discogs)):\n\n" + msg)
+
+    # ------------------------------------------------------------------ candidatas y comentario
     def _use_candidate(self):
         from ..online.identify import choose_candidate
 
@@ -161,15 +411,13 @@ class DetailPanel(QWidget):
         if self.track_id is None or r < 0 or r >= len(self._cand_rows):
             return
         choose_candidate(self.conn, self.track_id, self._cand_rows[r]["id"])
-        self.changed.emit(self.track_id)
-        self.show_track(self.track_id)
+        self._emit_changed()
 
     def _accept_best(self):
         if self.track_id is None:
             return
         review.accept_best(self.conn, [self.track_id])
-        self.changed.emit(self.track_id)
-        self.show_track(self.track_id)
+        self._emit_changed()
 
     def _open_candidate(self, row, _col):
         if 0 <= row < len(self._cand_rows) and self._cand_rows[row]["url"]:
@@ -180,3 +428,7 @@ class DetailPanel(QWidget):
             return
         db.set_comment(self.conn, self.track_id, self.comment.toPlainText())
         self.changed.emit(self.track_id)
+
+    def _emit_changed(self):
+        self.changed.emit(self.track_id)
+        self.show_track(self.track_id)

@@ -6,10 +6,11 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTextBrowser,
-                               QVBoxLayout)
+                               QListWidget, QListWidgetItem, QPushButton, QSpinBox, QTabWidget,
+                               QTableWidget, QTableWidgetItem, QTextBrowser, QVBoxLayout, QWidget)
 
-from .. import APP_NAME, calibration, config as config_mod, db, discogs_account, errorlog, platform_utils
+from .. import (APP_NAME, __version__, calibration, config as config_mod, db, discogs_account, errorlog, genres,
+               library, platform_utils, vocal)
 from ..musical_key import camelot_name, parse_key
 
 class FirstRunDialog(QDialog):
@@ -46,13 +47,21 @@ class FirstRunDialog(QDialog):
 
 class SettingsDialog(QDialog):
     recompute_needed = Signal()
+    check_updates_requested = Signal()
 
-    def __init__(self, cfg: config_mod.Config, parent=None):
+    def __init__(self, cfg: config_mod.Config, parent=None, conn=None, tab: str | None = None):
         super().__init__(parent)
         self.cfg = cfg
+        self.conn = conn
         self.setWindowTitle("Ajustes")
-        self.resize(520, 480)
-        lay = QVBoxLayout(self)
+        self.resize(620, 560)
+        outer = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        outer.addWidget(self.tabs, 1)
+
+        # --- General
+        gen = QWidget()
+        lay = QVBoxLayout(gen)
         form = QFormLayout()
         self.listened = QSpinBox()
         self.listened.setRange(1, 600)
@@ -65,6 +74,20 @@ class SettingsDialog(QDialog):
         self.threshold.setValue(float(cfg.vocal_threshold))
         self.threshold.setToolTip("Probabilidad a partir de la cual un tema se considera vocal")
         form.addRow("Umbral de vocal:", self.threshold)
+        self.doubt_low, self.doubt_high = QDoubleSpinBox(), QDoubleSpinBox()
+        for w, v in ((self.doubt_low, cfg.doubt_low), (self.doubt_high, cfg.doubt_high)):
+            w.setRange(0.0, 1.0)
+            w.setSingleStep(0.05)
+            w.setDecimals(2)
+            w.setValue(float(v))
+        drow = QHBoxLayout()
+        drow.addWidget(self.doubt_low)
+        drow.addWidget(QLabel("a"))
+        drow.addWidget(self.doubt_high)
+        dl = QLabel("Zona Dudoso (probabilidad):")
+        dl.setToolTip("Si la probabilidad de vocal cae en esta zona, el tema queda como Dudoso en vez de\n"
+                      "forzar Melodía o Vocal. Para desactivarla, pon los dos valores iguales.")
+        form.addRow(dl, drow)
         self.bpm_min = QDoubleSpinBox()
         self.bpm_min.setRange(40, 300)
         self.bpm_min.setValue(float(cfg.bpm_min))
@@ -87,8 +110,10 @@ class SettingsDialog(QDialog):
         self.acoustid = QLineEdit(cfg.acoustid_key)
         self.acoustid.setPlaceholderText("Vacío = usar la clave incluida")
         form.addRow("Clave propia de AcoustID:", self.acoustid)
+        self.auto_update = QCheckBox("Buscar actualizaciones al arrancar (como mucho una vez al día)")
+        self.auto_update.setChecked(bool(getattr(cfg, "check_updates", True)))
+        form.addRow(self.auto_update)
         lay.addLayout(form)
-
         g = QGroupBox("Discogs")
         gl = QHBoxLayout(g)
         self.lbl_discogs = QLabel()
@@ -98,7 +123,6 @@ class SettingsDialog(QDialog):
         b.clicked.connect(self._discogs)
         gl.addWidget(b)
         lay.addWidget(g)
-
         row = QHBoxLayout()
         b1 = QPushButton("Abrir carpeta de datos")
         b1.clicked.connect(lambda: platform_utils.open_folder(platform_utils.data_dir()))
@@ -110,13 +134,144 @@ class SettingsDialog(QDialog):
         row.addWidget(b2)
         row.addWidget(b3)
         lay.addLayout(row)
+        lay.addStretch(1)
+        self.tabs.addTab(gen, "General")
+
+        # --- Géneros
+        gw = QWidget()
+        gl2 = QVBoxLayout(gw)
+        gl2.addWidget(QLabel("<b>Tu lista de géneros</b> (la columna Género y el filtro usan esta lista)"))
+        self.genre_list = QListWidget()
+        for name in cfg.genres:
+            it = QListWidgetItem(name)
+            it.setFlags(it.flags() | Qt.ItemIsEditable)
+            self.genre_list.addItem(it)
+        gl2.addWidget(self.genre_list, 1)
+        grow = QHBoxLayout()
+        b_add = QPushButton("Añadir")
+        b_add.clicked.connect(self._add_genre)
+        b_ren = QPushButton("Renombrar")
+        b_ren.clicked.connect(lambda: self.genre_list.currentItem() and
+                              self.genre_list.editItem(self.genre_list.currentItem()))
+        b_del = QPushButton("Quitar")
+        b_del.setToolTip("Quita el género de la lista. Los temas que ya lo tienen lo conservan.")
+        b_del.clicked.connect(lambda: self.genre_list.takeItem(self.genre_list.currentRow()))
+        b_up = QPushButton("▲")
+        b_up.clicked.connect(lambda: self._move_genre(-1))
+        b_dn = QPushButton("▼")
+        b_dn.clicked.connect(lambda: self._move_genre(1))
+        for w in (b_add, b_ren, b_del, b_up, b_dn):
+            grow.addWidget(w)
+        grow.addStretch(1)
+        gl2.addLayout(grow)
+        gl2.addWidget(QLabel("<b>Estilos sin asignar</b>: estilos de Discogs/MusicBrainz que no están en tu "
+                             "mapa. Asígnalos a un género y los temas sugeridos con ese estilo se actualizan."))
+        self.unmapped = QTableWidget(0, 3)
+        self.unmapped.setHorizontalHeaderLabels(["Estilo", "Temas", "Asignar a"])
+        self.unmapped.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.unmapped.verticalHeader().setVisible(False)
+        self.unmapped.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.unmapped.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        gl2.addWidget(self.unmapped, 1)
+        urow = QHBoxLayout()
+        self.cmb_assign = QComboBox()
+        b_assign = QPushButton("Asignar los seleccionados")
+        b_assign.clicked.connect(self._assign_styles)
+        urow.addWidget(QLabel("Género:"))
+        urow.addWidget(self.cmb_assign, 1)
+        urow.addWidget(b_assign)
+        gl2.addLayout(urow)
+        self.genre_list.model().rowsInserted.connect(lambda *_: self._refresh_assign_combo())
+        self.genre_list.model().rowsRemoved.connect(lambda *_: self._refresh_assign_combo())
+        self.genre_list.itemChanged.connect(lambda *_: self._refresh_assign_combo())
+        self._refresh_assign_combo()
+        self._load_unmapped()
+        self.tabs.addTab(gw, "Géneros")
+
+        # --- Acerca de
+        aw = QWidget()
+        al = QVBoxLayout(aw)
+        about = QLabel(f"<h3>{APP_NAME} {__version__}</h3>"
+                       "<p>Analiza tu biblioteca sin modificar nunca los archivos originales.</p>"
+                       "<p>Licencia GPL-3.0. Código: <a href='https://github.com/Alumicat/Analizador-Makina'>"
+                       "github.com/Alumicat/Analizador-Makina</a></p>"
+                       "<p>Detección de voz: YAMNet (Google, Apache 2.0). Huella: Chromaprint/AcoustID. "
+                       "Datos: MusicBrainz y Discogs.</p>"
+                       f"<p>Tus datos (base de datos, ajustes, referencias y copias de seguridad) están en:<br>"
+                       f"<code>{platform_utils.data_dir()}</code><br>fuera de la carpeta de la aplicación: "
+                       "actualizar no los toca.</p>")
+        about.setWordWrap(True)
+        about.setOpenExternalLinks(True)
+        about.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        al.addWidget(about)
+        b_upd = QPushButton("Buscar actualizaciones")
+        b_upd.clicked.connect(self.check_updates_requested.emit)
+        al.addWidget(b_upd)
+        al.addStretch(1)
+        self.tabs.addTab(aw, "Acerca de")
+        if tab == "about":
+            self.tabs.setCurrentWidget(aw)
+
         btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         btns.button(QDialogButtonBox.Save).setText("Guardar")
         btns.button(QDialogButtonBox.Cancel).setText("Cancelar")
         btns.accepted.connect(self.save)
         btns.rejected.connect(self.reject)
-        lay.addWidget(btns)
+        outer.addWidget(btns)
 
+    # -- géneros
+    def _genres_now(self) -> list[str]:
+        out = []
+        for i in range(self.genre_list.count()):
+            name = self.genre_list.item(i).text().strip()
+            if name and name.lower() not in {x.lower() for x in out}:
+                out.append(name)
+        return out
+
+    def _refresh_assign_combo(self):
+        cur = self.cmb_assign.currentText()
+        self.cmb_assign.clear()
+        self.cmb_assign.addItems(self._genres_now())
+        if cur:
+            self.cmb_assign.setCurrentText(cur)
+
+    def _add_genre(self):
+        it = QListWidgetItem("Nuevo género")
+        it.setFlags(it.flags() | Qt.ItemIsEditable)
+        self.genre_list.addItem(it)
+        self.genre_list.setCurrentItem(it)
+        self.genre_list.editItem(it)
+
+    def _move_genre(self, d):
+        r = self.genre_list.currentRow()
+        if r < 0 or not 0 <= r + d < self.genre_list.count():
+            return
+        it = self.genre_list.takeItem(r)
+        self.genre_list.insertItem(r + d, it)
+        self.genre_list.setCurrentRow(r + d)
+
+    def _load_unmapped(self):
+        rows = genres.unmapped(self.conn, self.cfg) if self.conn is not None else []
+        self.unmapped.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            self.unmapped.setItem(i, 0, QTableWidgetItem(r["style"]))
+            self.unmapped.setItem(i, 1, QTableWidgetItem(str(r["count"])))
+            self.unmapped.setItem(i, 2, QTableWidgetItem(""))
+
+    def _assign_styles(self):
+        g = self.cmb_assign.currentText().strip()
+        if not g or self.conn is None:
+            return
+        self.cfg.genres = self._genres_now()
+        n = 0
+        for row in sorted({i.row() for i in self.unmapped.selectedIndexes()}):
+            n += genres.assign(self.conn, self.cfg, self.unmapped.item(row, 0).text(), g)
+        config_mod.save(self.cfg)
+        self._load_unmapped()
+        self.recompute_needed.emit()
+        QMessageBox.information(self, "Géneros", f"Asignado. {n} temas sugeridos actualizados a «{g}».")
+
+    # -- resto
     def _update_discogs_label(self):
         self.lbl_discogs.setText(discogs_account.status_text(self.cfg))
 
@@ -134,6 +289,8 @@ class SettingsDialog(QDialog):
     def _defaults(self):
         self.listened.setValue(config_mod.DEFAULT_LISTENED_SECONDS)
         self.threshold.setValue(config_mod.DEFAULT_VOCAL_THRESHOLD)
+        self.doubt_low.setValue(config_mod.DEFAULT_DOUBT_LOW)
+        self.doubt_high.setValue(config_mod.DEFAULT_DOUBT_HIGH)
         self.bpm_min.setValue(config_mod.DEFAULT_BPM_MIN)
         self.bpm_max.setValue(config_mod.DEFAULT_BPM_MAX)
         self.workers.setValue(0)
@@ -142,15 +299,27 @@ class SettingsDialog(QDialog):
         if self.bpm_min.value() >= self.bpm_max.value():
             QMessageBox.warning(self, "Ajustes", "El BPM mínimo debe ser menor que el máximo.")
             return
+        lo, hi = round(self.doubt_low.value(), 2), round(self.doubt_high.value(), 2)
+        if lo > hi:
+            QMessageBox.warning(self, "Ajustes", "En la zona Dudoso, el primer valor debe ser menor que el segundo.")
+            return
+        glist = self._genres_now()
+        if not glist:
+            QMessageBox.warning(self, "Ajustes", "La lista de géneros no puede quedar vacía.")
+            return
         changed = (abs(self.threshold.value() - self.cfg.vocal_threshold) > 1e-9 or
-                   self.bpm_min.value() != self.cfg.bpm_min or self.bpm_max.value() != self.cfg.bpm_max)
+                   self.bpm_min.value() != self.cfg.bpm_min or self.bpm_max.value() != self.cfg.bpm_max or
+                   lo != self.cfg.doubt_low or hi != self.cfg.doubt_high)
         self.cfg.listened_seconds = self.listened.value()
         self.cfg.vocal_threshold = round(self.threshold.value(), 2)
+        self.cfg.doubt_low, self.cfg.doubt_high = lo, hi
         self.cfg.bpm_min = self.bpm_min.value()
         self.cfg.bpm_max = self.bpm_max.value()
         self.cfg.workers = self.workers.value()
         self.cfg.online_enabled = self.online.isChecked()
         self.cfg.acoustid_key = self.acoustid.text().strip()
+        self.cfg.check_updates = self.auto_update.isChecked()
+        self.cfg.genres = glist
         config_mod.save(self.cfg)
         if changed:
             self.recompute_needed.emit()
@@ -179,6 +348,7 @@ es orientativo. Nada se aplica sin tu confirmación, y los ajustes son solo tuyo
 
 class CalibrationDialog(QDialog):
     analyze_requested = Signal()
+    reanalyze_requested = Signal(list)
     data_changed = Signal(int)
     settings_changed = Signal()
 
@@ -193,6 +363,10 @@ class CalibrationDialog(QDialog):
         h = QLabel(CAL_HELP)
         h.setWordWrap(True)
         lay.addWidget(h)
+        self.banner = QLabel()
+        self.banner.setWordWrap(True)
+        self.banner.setStyleSheet("background:#fff4e5; color:#7a4a00; padding:6px; border:1px solid #f0c27a")
+        lay.addWidget(self.banner)
         row = QHBoxLayout()
         b_add = QPushButton("Añadir temas de referencia")
         b_add.clicked.connect(self.add_refs)
@@ -205,6 +379,10 @@ class CalibrationDialog(QDialog):
         row.addWidget(b_add)
         row.addWidget(b_conf)
         row.addWidget(b_rm)
+        b_rean = QPushButton("Reanalizar referencias")
+        b_rean.setToolTip("Vuelve a analizar los temas de referencia con las 6 ventanas de 15 s de esta versión")
+        b_rean.clicked.connect(self.reanalyze_refs)
+        row.addWidget(b_rean)
         row.addStretch(1)
         self.lbl_count = QLabel()
         row.addWidget(self.lbl_count)
@@ -221,6 +399,11 @@ class CalibrationDialog(QDialog):
         b_calc = QPushButton("Calcular calibración")
         b_calc.clicked.connect(self.calculate)
         row2.addWidget(b_calc)
+        b_diag = QPushButton("Exportar datos de diagnóstico (sin audio)...")
+        b_diag.setToolTip("Archivo comprimido con lo que mide el detector en cada ventana, tu tipo verificado,\n"
+                          "la predicción y la probabilidad. Sin audio, sin rutas ni nombres: ids anónimos.")
+        b_diag.clicked.connect(self.export_diagnostics)
+        row2.addWidget(b_diag)
         row2.addStretch(1)
         b_reset = QPushButton("Volver a valores por defecto")
         b_reset.clicked.connect(self.reset)
@@ -277,7 +460,55 @@ class CalibrationDialog(QDialog):
         n = len(rows)
         self.lbl_count.setText(f"{n} temas de referencia" + ("" if n >= calibration.RECOMMENDED_REFS else
                                                              f" (se recomiendan {calibration.RECOMMENDED_REFS})"))
+        self._update_banner(rows)
         self._loading = False
+
+    def _update_banner(self, rows):
+        n_v = n_m = 0
+        for r in rows:
+            if r["vtype_src"] == "manual" or "vtype" in db.verified_fields(self.conn, r["id"]):
+                n_v += r["vtype"] == "vocal"
+                n_m += r["vtype"] == "melodia"
+        old = sum(1 for tid in library.old_analysis_ids(self.conn) if tid in set(self.ids))
+        msgs = []
+        rec = calibration.RECOMMENDED_REFS // 2
+        if n_v < rec or n_m < rec:
+            msgs.append(f"⚠ Pocas referencias: {n_m} melodías y {n_v} vocales con el tipo confirmado. "
+                        f"Con menos de {rec} de cada tipo el detector puede irse a un lado en carpetas "
+                        f"nuevas; lo ideal son {calibration.RECOMMENDED_REFS} o más de cada tipo, de estilos "
+                        "y épocas variados (incluye temas de las carpetas que se clasifican mal).")
+        if old:
+            msgs.append(f"⚠ {old} referencias se analizaron con la versión anterior: pulsa "
+                        "«Reanalizar referencias» para usar las 6 ventanas.")
+        self.banner.setText("<br>".join(msgs))
+        self.banner.setVisible(bool(msgs))
+
+    def reanalyze_refs(self):
+        if not self.ids:
+            return
+        self.reanalyze_requested.emit(list(self.ids))
+        QMessageBox.information(self, "Calibración", f"{len(self.ids)} referencias en cola para reanalizar. "
+                                "Cuando terminen, pulsa «Calcular calibración».")
+
+    def export_diagnostics(self):
+        from .. import diagnostics
+
+        path, _ = QFileDialog.getSaveFileName(self, "Exportar datos de diagnóstico", "diagnostico_makina.zip",
+                                              "Archivo comprimido (*.zip)")
+        if not path:
+            return
+        include = QMessageBox.question(
+            self, "Datos de diagnóstico", "¿Incluir también los temas SIN tipo verificado (solo con la predicción)?\n"
+            "Ayuda a ver cómo se reparte una carpeta nueva. En ningún caso se incluyen audio, rutas ni nombres.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes
+        try:
+            info = diagnostics.export(self.conn, self.cfg, path, include_unlabeled=include)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Datos de diagnóstico", f"No se pudo exportar:\n{e}")
+            return
+        QMessageBox.information(self, "Datos de diagnóstico",
+                                f"Exportados {info['temas']} temas ({info['etiquetados']} con tipo verificado, "
+                                f"{info['segmentos']} ventanas).\n\n{path}\n\nNo contiene audio, rutas ni nombres.")
 
     def add_refs(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Elegir temas de referencia", "",
@@ -356,7 +587,21 @@ class CalibrationDialog(QDialog):
             lines.append(f"   Acierto estimado tras reentrenar, medido SOLO con temas que el modelo no vio "
                          f"(temas enteros y duplicados agrupados, {v.n_folds} particiones): melodía {mo}/{mn}, "
                          f"vocal {vo}/{vn}, equilibrado {rep.heldout_accuracy*100:.0f} %.")
-            lines.append(f"   Umbral propuesto: {rep.proposed_threshold:.2f} (actual {self.cfg.vocal_threshold:.2f}).")
+            if rep.mode_results:
+                lines.append("   Comparación de métodos (temas apartados, acierto equilibrado):")
+                for mode, res in rep.mode_results.items():
+                    mark = "  ← elegido" if mode == rep.chosen_mode else ""
+                    txt = res.error or f"{(res.balanced or 0) * 100:.0f} % · {res.side_summary()}"
+                    lines.append(f"     - {vocal.AGGREGATIONS[mode]}: {txt}{mark}")
+            lines.append(f"   Umbral propuesto: {rep.proposed_threshold:.2f} (actual {self.cfg.vocal_threshold:.2f}); "
+                         f"zona Dudoso {calibration._doubt_zone(self.cfg, rep.proposed_threshold)[0]:.2f}-"
+                         f"{calibration._doubt_zone(self.cfg, rep.proposed_threshold)[1]:.2f}.")
+            d = rep.library_distribution
+            if d and sum(d.values()):
+                tot = sum(d.values())
+                lines.append(f"   El resto de la biblioteca quedaría: vocal {d['vocal']} ({100*d['vocal']/tot:.0f} %), "
+                             f"melodía {d['melodia']} ({100*d['melodia']/tot:.0f} %), dudoso {d['dudoso']} "
+                             f"({100*d['dudoso']/tot:.0f} %). Si casi todo cae a un lado, sospecha de las referencias.")
             self.chk_model.setText(f"Aplicar el detector reentrenado y el umbral {rep.proposed_threshold:.2f}")
             self.chk_model.setChecked(False)
             self.chk_model.setVisible(True)

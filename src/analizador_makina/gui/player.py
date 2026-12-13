@@ -37,9 +37,32 @@ def _fmt(ms: int) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
+ACCENT = "#ffb000"
+PLAYER_STYLE = f"""
+#PlayerBar {{ background: #16181d; border-top: 3px solid {ACCENT}; }}
+#PlayerBar QLabel {{ color: #f2f2f2; font-size: 15px; }}
+#PlayerBar QLabel#time {{ color: {ACCENT}; font-size: 17px; font-weight: bold; font-family: Consolas, monospace; }}
+#PlayerBar QLabel#name {{ font-weight: bold; }}
+#PlayerBar QPushButton {{ background: {ACCENT}; color: #111; border: none; border-radius: 8px;
+                          font-size: 22px; font-weight: bold; min-width: 52px; min-height: 48px; padding: 0 10px; }}
+#PlayerBar QPushButton:hover {{ background: #ffc940; }}
+#PlayerBar QPushButton:pressed {{ background: #d99500; }}
+#PlayerBar QPushButton:disabled {{ background: #555; color: #999; }}
+#PlayerBar QPushButton#goto {{ font-size: 15px; }}
+#PlayerBar QSlider::groove:horizontal {{ height: 12px; background: #3a3d45; border-radius: 6px; }}
+#PlayerBar QSlider::sub-page:horizontal {{ background: {ACCENT}; border-radius: 6px; }}
+#PlayerBar QSlider::handle:horizontal {{ background: #ffffff; width: 22px; margin: -6px 0; border-radius: 11px; }}
+#PlayerBar QSlider#vol::groove:horizontal {{ height: 8px; }}
+#PlayerBar QSlider#vol::handle:horizontal {{ width: 16px; margin: -5px 0; border-radius: 8px; }}
+"""
+
+
 class PlayerBar(QWidget):
     listened_reached = Signal(int)   # track_id
     error = Signal(str)
+    goto_requested = Signal(int)     # track_id del tema que suena
+    track_started = Signal(int)
+    track_stopped = Signal()
 
     def __init__(self, listened_seconds: int = 15, volume: int = 80, parent=None):
         super().__init__(parent)
@@ -56,27 +79,47 @@ class PlayerBar(QWidget):
         self.tracker = ListenTracker(listened_seconds)
         self._clock = QElapsedTimer()
 
+        self.setObjectName("PlayerBar")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(PLAYER_STYLE)
+        self.setMinimumHeight(72)
         self.btn_play = QPushButton("▶")
-        self.btn_play.setFixedWidth(40)
         self.btn_play.setToolTip("Reproducir / pausa (barra espaciadora)")
         self.btn_play.clicked.connect(self.toggle)
         self.slider = JumpSlider(Qt.Horizontal)
         self.slider.setRange(0, 0)
         self.slider.sliderMoved.connect(self.player.setPosition)
+        self.slider.setMinimumHeight(28)
+        self.btn_stop = QPushButton("■")
+        self.btn_stop.setToolTip("Parar")
+        self.btn_stop.clicked.connect(self.stop_track)
+        self.btn_goto = QPushButton("⌖ Ir al tema")
+        self.btn_goto.setObjectName("goto")
+        self.btn_goto.setToolTip("Selecciona en la tabla el tema que suena, aunque esté oculto por filtros o fuera de la vista")
+        self.btn_goto.setEnabled(False)
+        self.btn_goto.clicked.connect(lambda: self.track_id is not None and self.goto_requested.emit(self.track_id))
         self.lbl_time = QLabel("0:00 / 0:00")
+        self.lbl_time.setObjectName("time")
+        self.lbl_time.setMinimumWidth(130)
+        self.lbl_time.setAlignment(Qt.AlignCenter)
         self.lbl_name = QLabel("Ningún tema")
+        self.lbl_name.setObjectName("name")
         self.lbl_name.setMinimumWidth(200)
         self.lbl_name.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.vol = QSlider(Qt.Horizontal)
         self.vol.setRange(0, 100)
         self.vol.setValue(volume)
-        self.vol.setFixedWidth(100)
+        self.vol.setFixedWidth(110)
+        self.vol.setObjectName("vol")
         self.vol.setToolTip("Volumen")
         self.vol.valueChanged.connect(lambda v: self.audio.setVolume(v / 100.0))
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(10)
         lay.addWidget(self.btn_play)
+        lay.addWidget(self.btn_stop)
+        lay.addWidget(self.btn_goto)
         lay.addWidget(self.lbl_name, 2)
         lay.addWidget(self.slider, 5)
         lay.addWidget(self.lbl_time)
@@ -107,6 +150,8 @@ class PlayerBar(QWidget):
         self.lbl_name.setToolTip(path)
         self.player.setSource(QUrl.fromLocalFile(path))
         self.player.play()
+        self.btn_goto.setEnabled(True)
+        self.track_started.emit(track_id)
 
     def toggle(self):
         from PySide6.QtMultimedia import QMediaPlayer
@@ -115,6 +160,15 @@ class PlayerBar(QWidget):
             self.player.pause()
         elif self.track_id is not None:
             self.player.play()
+
+    def stop_track(self):
+        """Botón Parar: deja de sonar y quita el resaltado."""
+        self.stop()
+        self.track_id = None
+        self.btn_goto.setEnabled(False)
+        self.lbl_name.setText("Ningún tema")
+        self.lbl_time.setText("0:00 / 0:00")
+        self.track_stopped.emit()
 
     def stop(self):
         self.player.stop()

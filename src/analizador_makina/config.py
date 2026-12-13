@@ -15,6 +15,8 @@ DEFAULT_BPM_MIN = 120.0
 DEFAULT_BPM_MAX = 250.0
 DEFAULT_VOCAL_THRESHOLD = 0.5
 DEFAULT_LISTENED_SECONDS = 15
+DEFAULT_DOUBT_LOW = 0.35
+DEFAULT_DOUBT_HIGH = 0.65
 # Fragmentos analizados: posiciones (fracción del tema) y duración en segundos
 # 6 ventanas de 15 s repartidas a lo largo del tema (0.2.0; antes 4 de 24 s)
 DEFAULT_FRAGMENT_POSITIONS = [0.10, 0.25, 0.40, 0.55, 0.70, 0.85]
@@ -40,10 +42,13 @@ class Config:
     discogs_wizard_shown: bool = False
     genres: list = field(default_factory=lambda: ["Makina", "Hardtrance", "Hardcore", "Otros"])
     genre_map: dict = field(default_factory=dict)     # estilo (normalizado) -> género de la lista
-    doubt_low: float = 0.35          # probabilidad de vocal entre doubt_low y doubt_high = "Dudoso"
-    doubt_high: float = 0.65
+    doubt_low: float = DEFAULT_DOUBT_LOW          # probabilidad de vocal entre doubt_low y doubt_high = "Dudoso"
+    doubt_high: float = DEFAULT_DOUBT_HIGH
     last_update_check: float = 0.0   # última comprobación de actualizaciones (epoch)
     skipped_version: str = ""        # versión para la que se pulsó "Más tarde"
+    check_updates: bool = True       # comprobar al arrancar (máx. una vez cada 24 h)
+    export_dir: str = ""             # última carpeta de destino de "Exportar selección"
+    export_tags: bool = True         # casilla "Añadir la información ... como etiquetas"
     acoustid_key: str = ""          # propia del usuario; vacía = la incluida
     listened_seconds: int = DEFAULT_LISTENED_SECONDS
     vocal_threshold: float = DEFAULT_VOCAL_THRESHOLD
@@ -66,7 +71,7 @@ class Config:
         return self.acoustid_key.strip() or builtin_acoustid_key()
 
     def reset_calibration(self) -> None:
-        self.doubt_low, self.doubt_high = 0.35, 0.65
+        self.doubt_low, self.doubt_high = DEFAULT_DOUBT_LOW, DEFAULT_DOUBT_HIGH
         self.vocal_threshold = DEFAULT_VOCAL_THRESHOLD
         self.bpm_min = DEFAULT_BPM_MIN
         self.bpm_max = DEFAULT_BPM_MAX

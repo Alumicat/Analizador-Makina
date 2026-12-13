@@ -28,13 +28,15 @@ class Column:
 
 
 COLUMNS = [
-    Column("play", "▶", 30, tooltip="Reproducir"),
+    Column("play", "▷", 30, tooltip="Reproducir (▶ = el que suena ahora)"),
     Column("open", "📁", 30, tooltip="Abrir la carpeta en el Explorador"),
-    Column("listened", "Escuchada", 70),
+    Column("listened", "Escuchada", 78),
     Column("artist", "Artista", 180, True),
     Column("title", "Título", 220, True),
     Column("year", "Año", 55, True),
-    Column("vtype", "Tipo", 70, tooltip="Un clic cambia entre Melodía y Vocal"),
+    Column("vtype", "Tipo", 70, tooltip="Melodía, Vocal o Dudoso. Se corrige en el panel de detalle"),
+    Column("vocal_prob", "Prob. vocal", 70, tooltip="Probabilidad de vocal según el detector"),
+    Column("genre", "Género", 100, True, tooltip="Doble clic para elegir. En cursiva y gris: sugerido"),
     Column("bpm", "BPM", 55, True),
     Column("musical_key", "Tono", 55, True),
     Column("duration", "Duración", 65),
@@ -48,7 +50,9 @@ COLUMNS = [
 COL = {c.key: i for i, c in enumerate(COLUMNS)}
 
 STATUS_LABELS = {"ok": "", "not_found": "No encontrado", "error": "Error"}
-TYPE_LABELS = {"melodia": "Melodía", "vocal": "Vocal", None: "", "": ""}
+TYPE_LABELS = {"melodia": "Melodía", "vocal": "Vocal", "dudoso": "Dudoso", None: "", "": ""}
+PLAYING_BG = QColor("#ffe7a3")
+LISTENED_BG = QColor("#2e9e44")
 
 
 def fmt_duration(sec) -> str:
@@ -87,6 +91,14 @@ class TrackTableModel(QAbstractTableModel):
         self.index_by_id: dict[int, int] = {}
         self.on_error = None  # callback(msg) para avisos de validación
         self.on_changed = None  # callback(track_id)
+        self.playing_id: int | None = None
+
+    def set_playing(self, track_id: int | None):
+        old, self.playing_id = self.playing_id, track_id
+        for tid in (old, track_id):
+            i = self.index_by_id.get(tid)
+            if i is not None:
+                self.dataChanged.emit(self.index(i, 0), self.index(i, len(COLUMNS) - 1))
 
     # -- carga
     def reload(self):
@@ -157,6 +169,13 @@ class TrackTableModel(QAbstractTableModel):
             return r.get(key) or ""
         if role == Qt.CheckStateRole and key == "listened":
             return Qt.Checked if r["listened"] else Qt.Unchecked
+        playing = r["id"] == self.playing_id
+        if role == Qt.BackgroundRole:
+            if key == "listened" and r["listened"]:
+                return QBrush(LISTENED_BG)
+            if playing:
+                return QBrush(PLAYING_BG)
+            return None
         if role == SORT_ROLE:
             return self._sort_key(r, key)
         if role == Qt.ToolTipRole:
@@ -166,21 +185,37 @@ class TrackTableModel(QAbstractTableModel):
                 return QBrush(QColor("#999999"))
             if r["status"] == "error":
                 return QBrush(QColor("#b00020"))
-            if key == "year_origin" and r.get("year_status") in ("review", "unidentified") and r.get("year_src") not in ("manual", "discogs_manual"):
+            if playing:
+                return QBrush(QColor("#000000"))
+            if key == "year_origin" and r.get("year_status") in ("review", "unidentified", "retry") and r.get("year_src") not in ("manual", "discogs_manual"):
                 return QBrush(QColor("#b26a00"))
-        if role == Qt.FontRole and key in ("artist", "title", "year", "vtype", "bpm", "musical_key"):
-            if r.get(f"{key}_src") in ("manual", "discogs_manual"):
-                f = QFont()
+            if key == "vtype" and r.get("vtype") == "dudoso":
+                return QBrush(QColor("#b26a00"))
+            if key == "genre" and r.get("genre_src") == "suggested":
+                return QBrush(QColor("#777777"))
+        if role == Qt.FontRole:
+            f = QFont()
+            changed = False
+            if playing:
                 f.setBold(True)
+                changed = True
+            if key in ("artist", "title", "year", "vtype", "bpm", "musical_key", "genre") \
+                    and r.get(f"{key}_src") in ("manual", "discogs_manual"):
+                f.setBold(True)
+                changed = True
+            if key == "genre" and r.get("genre_src") == "suggested":
+                f.setItalic(True)
+                changed = True
+            if changed:
                 return f
         if role == Qt.TextAlignmentRole and key in ("play", "open", "year", "bpm", "musical_key", "duration",
-                                                    "bitrate", "ext"):
+                                                    "bitrate", "ext", "vocal_prob"):
             return int(Qt.AlignCenter)
         return None
 
     def _display(self, r, key):
         if key == "play":
-            return "▶"
+            return "▶" if r["id"] == self.playing_id else "▷"
         if key == "open":
             return "📁"
         if key == "listened":
@@ -189,6 +224,10 @@ class TrackTableModel(QAbstractTableModel):
             return "" if r["year"] is None else str(r["year"])
         if key == "vtype":
             return TYPE_LABELS.get(r["vtype"], "")
+        if key == "vocal_prob":
+            return "" if r.get("vocal_prob") is None else f"{r['vocal_prob'] * 100:.0f} %"
+        if key == "genre":
+            return r.get("genre") or ""
         if key == "bpm":
             return "" if r["bpm"] is None else str(int(round(r["bpm"])))
         if key == "duration":
@@ -204,7 +243,7 @@ class TrackTableModel(QAbstractTableModel):
         return r.get(key) or ""
 
     def _sort_key(self, r, key):
-        if key in ("year", "bpm", "duration", "bitrate", "listened"):
+        if key in ("year", "bpm", "duration", "bitrate", "listened", "vocal_prob"):
             v = r.get(key)
             return float(v) if v is not None else -1.0
         if key == "musical_key":
@@ -215,7 +254,9 @@ class TrackTableModel(QAbstractTableModel):
         return self._display(r, key).lower()
 
     def _tooltip(self, r, key):
-        if key in ("artist", "title", "year", "vtype", "bpm", "musical_key"):
+        if key == "year_origin" and r.get("ident_error"):
+            return r["ident_error"]
+        if key in ("artist", "title", "year", "vtype", "bpm", "musical_key", "genre"):
             src = db.SOURCE_LABELS.get(r.get(f"{key}_src"), "")
             extra = ""
             if key == "musical_key" and r.get("musical_key"):
@@ -224,6 +265,8 @@ class TrackTableModel(QAbstractTableModel):
                 extra = f"{r['bpm']:.2f} BPM\n"
             if key == "vtype" and r.get("vocal_prob") is not None:
                 extra = f"Probabilidad de vocal: {r['vocal_prob'] * 100:.0f} %\n"
+            if key == "genre" and r.get("genre_src") == "suggested":
+                extra = "Sugerido: confírmalo en el panel de detalle o elige otro\n"
             if key == "year" and r.get("year_warning"):
                 extra = r["year_warning"] + "\n"
             return f"{extra}Origen: {src}" if src else (extra.strip() or None)
@@ -280,6 +323,8 @@ class TrackTableModel(QAbstractTableModel):
                     db.set_field(self.conn, tid, "musical_key", k, "manual")
             elif key == "comment":
                 db.set_comment(self.conn, tid, text or "")
+            elif key == "genre":
+                db.set_field(self.conn, tid, "genre", text or None, "manual")
             else:
                 return False
         except ValueError as e:
@@ -300,13 +345,15 @@ class Filters:
     text: str = ""
     year_min: int | None = None
     year_max: int | None = None
-    vtype: str | None = None          # 'melodia' | 'vocal' | 'none'
+    vtype: str | None = None          # 'melodia' | 'vocal' | 'dudoso' | 'none'
+    genre: str | None = None          # nombre | 'none'
+    genre_suggested: bool = False     # solo los sugeridos sin confirmar
     listened: bool | None = None
     bpm_min: float | None = None
     bpm_max: float | None = None
     musical_key: str | None = None
     ext: str | None = None
-    year_status: str | None = None    # 'unidentified' | 'review' | 'pending' | 'manual'
+    year_status: str | None = None    # 'unidentified' | 'review' | 'pending' | 'retry' | 'manual'
     comment_mode: str = "any"         # any | with | without | contains
     comment_text: str = ""
     show_missing: bool = True
@@ -347,6 +394,14 @@ class TrackFilterProxy(QSortFilterProxyModel):
                     return False
             elif r["vtype"] != f.vtype:
                 return False
+        if f.genre:
+            if f.genre == "none":
+                if r.get("genre"):
+                    return False
+            elif (r.get("genre") or "").lower() != f.genre.lower():
+                return False
+        if f.genre_suggested and r.get("genre_src") != "suggested":
+            return False
         if f.listened is not None and bool(r["listened"]) != f.listened:
             return False
         if f.bpm_min is not None and (r["bpm"] is None or r["bpm"] < f.bpm_min - 0.5):
