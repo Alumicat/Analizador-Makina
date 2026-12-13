@@ -95,9 +95,9 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             # la Release ya existe (creada a mano en GitHub junto con la etiqueta): se completa
             gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --clobber
-            gh release edit "$GITHUB_REF_NAME" --title "Analizador Makina $VER" --notes-file notas.md \
+            gh release edit "$GITHUB_REF_NAME" --title "Ordena tu música $VER" --notes-file notas.md \
               --draft=false --prerelease=false --latest
           else
             gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 \
-              --title "Analizador Makina $VER" --notes-file notas.md --verify-tag
+              --title "Ordena tu música $VER" --notes-file notas.md --verify-tag
           fi
