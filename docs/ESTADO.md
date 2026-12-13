@@ -69,7 +69,17 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 - La sesión no puede crear etiquetas (el proxy lo impide): cada versión la etiqueta el usuario desde la
   web (Releases → Draft a new release → etiqueta nueva sobre la rama → Publish).
 
-## 0.2.5 (en el código; pendiente de etiqueta)
+## Próxima versión (sin publicar; el usuario agrupa cambios)
+Al sacarla: subir `__version__`, pasar esto a `CHANGELOG.md` y lista de pruebas en Windows.
+- Ajustes → Géneros: el usuario informa (0.2.5, Windows) de que los géneros creados con Añadir + Guardar
+  desaparecen tras actualizar con el botón. No reproducido: ni el diálogo ni el actualizador tocan la lista.
+  Única vía encontrada: `config.load()` ante un config.json ilegible usaba los valores por defecto en
+  silencio y la siguiente guarda los escribía encima. Blindado: `config.json.bak` en cada guarda,
+  recuperación desde él, el dañado se aparta como `config.json.dañado-<fecha>` y reintento de
+  `os.replace` si Windows bloquea el archivo (`tests/test_config_seguro.py`). Causa sin confirmar:
+  pendiente de que el usuario pruebe sin actualizar y mire `%APPDATA%\AnalizadorMakina`.
+
+## 0.2.5 (publicada)
 - La identificación confirmaba tarde un `UPDATE tracks SET last_search`: la transacción quedaba abierta
   durante los reintentos a MusicBrainz (más de 30 s) y el análisis y la interfaz fallaban con
   «database is locked». Ahora se confirma antes de ir a la red (`tests/test_v025.py`).

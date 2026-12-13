@@ -6,7 +6,10 @@ de vocal, el rango de BPM y el resto de ajustes. Nunca se sube a ningún sitio.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
+import time
 from dataclasses import asdict, dataclass, field
 
 from . import platform_utils
@@ -22,6 +25,9 @@ DEFAULT_DOUBT_HIGH = 0.65
 DEFAULT_FRAGMENT_POSITIONS = [0.10, 0.25, 0.40, 0.55, 0.70, 0.85]
 DEFAULT_FRAGMENT_SECONDS = 15.0
 CONFIG_VERSION = 2
+
+log = logging.getLogger("analizador.config")
+_sleep = time.sleep
 
 
 def builtin_acoustid_key() -> str:
@@ -81,32 +87,69 @@ def config_path() -> str:
     return os.path.join(platform_utils.data_dir(), "config.json")
 
 
+def _read(path: str) -> dict:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("config.json no contiene un objeto")
+    return data
+
+
 def load() -> Config:
+    """Si config.json está dañado no se pierde nada: se aparta como config.json.dañado-<fecha>
+    y se usa la copia de la guarda anterior (config.json.bak) si se puede leer."""
     path = config_path()
     cfg = Config()
-    if os.path.exists(path):
+    if not os.path.exists(path):
+        return cfg
+    try:
+        data = _read(path)
+    except (OSError, ValueError) as e:
+        keep = f"{path}.dañado-{time.strftime('%Y%m%d-%H%M%S')}"
         try:
-            with open(path, encoding="utf-8") as fh:
-                data = json.load(fh)
-            legacy = data.pop("discogs_token", "")
-            for k, v in data.items():
-                if hasattr(cfg, k) and not k.startswith("_"):
-                    setattr(cfg, k, v)
-            if int(data.get("config_version", 1)) < 2:
-                # 0.1.0 guardaba las ventanas antiguas: se pasan a las nuevas
-                cfg.fragment_positions = list(DEFAULT_FRAGMENT_POSITIONS)
-                cfg.fragment_seconds = DEFAULT_FRAGMENT_SECONDS
-                cfg.config_version = CONFIG_VERSION
-            if legacy:      # versión anterior: token en texto plano, se migra al arrancar
-                cfg._legacy_discogs_token = legacy
+            shutil.copy2(path, keep)
+        except OSError:
+            keep = "(no se pudo copiar)"
+        try:
+            data = _read(path + ".bak")
+            log.error("No se pudo leer config.json (%s). Se usa la copia anterior; el dañado queda en %s",
+                      e, keep)
         except (OSError, ValueError):
-            pass  # configuración dañada: se usan los valores por defecto
+            log.error("No se pudo leer config.json (%s) ni su copia: ajustes por defecto. "
+                      "El dañado queda en %s", e, keep)
+            return cfg
+    legacy = data.pop("discogs_token", "")
+    for k, v in data.items():
+        if hasattr(cfg, k) and not k.startswith("_"):
+            setattr(cfg, k, v)
+    if int(data.get("config_version", 1)) < 2:
+        # 0.1.0 guardaba las ventanas antiguas: se pasan a las nuevas
+        cfg.fragment_positions = list(DEFAULT_FRAGMENT_POSITIONS)
+        cfg.fragment_seconds = DEFAULT_FRAGMENT_SECONDS
+        cfg.config_version = CONFIG_VERSION
+    if legacy:      # versión anterior: token en texto plano, se migra al arrancar
+        cfg._legacy_discogs_token = legacy
     return cfg
 
 
 def save(cfg: Config) -> None:
+    """Escritura atómica. Antes de sustituir, la versión buena anterior pasa a config.json.bak.
+    En Windows otro programa (antivirus, indexador) puede bloquear el archivo un momento:
+    se reintenta en vez de perder la guarda."""
     path = config_path()
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(asdict(cfg), fh, indent=2, ensure_ascii=False)   # asdict no incluye _legacy_*
-    os.replace(tmp, path)
+    try:
+        _read(path)
+        shutil.copy2(path, path + ".bak")       # solo si la actual se puede leer
+    except (OSError, ValueError):
+        pass
+    for attempt in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 19:
+                raise
+            _sleep(0.25)
