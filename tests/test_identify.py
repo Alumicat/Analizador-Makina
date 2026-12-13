@@ -248,3 +248,30 @@ def test_user_agent():
     from analizador_makina import USER_AGENT, __version__
     assert USER_AGENT == f"AnalizadorMakina/{__version__} (https://github.com/Alumicat/Analizador-Makina)"
     assert http.make_session().headers["User-Agent"] == USER_AGENT
+
+
+def _mb_only_for(artist_wanted):
+    def payload(params, data):
+        if f'artist:"{artist_wanted}"' in params["query"]:
+            return {"recordings": [{"id": "r", "title": "Sunlight", "score": 100, "length": 360000,
+                                    "artist-credit": [{"name": artist_wanted}],
+                                    "releases": [{"title": "EP", "date": "1998"}]}]}
+        return {"recordings": []}
+    return payload
+
+
+def test_fallback_query_without_bare_number():
+    conn, tid, ident = make({"musicbrainz": _mb_only_for("Dj Sammy")},
+                            track={"artist": ("12 Dj Sammy", "filename"), "title": ("Sunlight", "filename")})
+    conn.execute("UPDATE tracks SET filename='12 Dj Sammy - Sunlight.mp3'")
+    assert ident.identify_track(tid) == "online"
+    t = db.get_track(conn, tid)
+    assert t["year"] == 1998 and t["last_search"] == "Dj Sammy - Sunlight"
+
+
+def test_manual_search_text_wins():
+    conn, tid, ident = make({"musicbrainz": _mb_only_for("Otro Artista")},
+                            track={"artist": ("DJ X", "tag"), "title": ("Sunlight", "tag")})
+    conn.execute("UPDATE tracks SET search_text='Otro Artista - Sunlight'")
+    assert ident.identify_track(tid) == "online"
+    assert db.get_track(conn, tid)["last_search"] == "Otro Artista - Sunlight"

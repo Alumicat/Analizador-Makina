@@ -16,18 +16,53 @@ _NOISE_PAREN = re.compile(
 _SQUARE = re.compile(r"\s*\[[^\]]*\]")
 _CURLY = re.compile(r"\s*\{[^\}]*\}")
 _YEAR_PAREN = re.compile(r"\s*[\(\[]\s*((?:19|20)\d{2})\s*[\)\]]")
-_LEADING_PATTERNS = [
-    re.compile(r"^\(?\d{1,3}\)?\s*[-_.)]\s*"),           # "01 - ", "01. ", "(03) ", "1)"
-    re.compile(r"^\d{2,3}\s+(?=\S)"),                     # "01 Artista - Título"
-    re.compile(r"^[A-Da-d][1-9]\d?\s*[-_.)]?\s+(?=\S)"),  # caras de vinilo: "A1 ", "B2. "
-    re.compile(r"^cd\s*\d+\s*[-_.]?\s*\d{1,3}\s*[-_.)]?\s*", re.IGNORECASE),
+# Números de pista al principio del nombre. Regla: solo números de 1-3 cifras seguidos
+# de separador (. - _ )) o con cero a la izquierda; "2 Unlimited", "4 Strings" o
+# "808 State" se quedan como están. Se aplica como mucho un patrón.
+_TRACK_PATTERNS = [
+    re.compile(r"^track\s*\d{1,3}\s*[-_.)]?\s*", re.IGNORECASE),     # "Track 03 - "
+    re.compile(r"^cd\s*\d{1,2}\s*[-_.]\s*\d{1,3}\s*[-_.)]?\s*", re.IGNORECASE),  # "CD1-12 "
+    re.compile(r"^\d{1,2}-\d{1,3}(?:\s*[-_.)]\s*|\s+)"),               # "1-05 " (disco-pista)
+    re.compile(r"^\(\d{1,3}\)\s*[-_.]?\s*"),                            # "(01) "
+    re.compile(r"^\d{1,3}\s*[-_.)]\s*"),                                # "01 - ", "01. ", "01_", "1)"
+    re.compile(r"^0\d{1,2}\s+"),                                        # "01 Artista - Título"
+    re.compile(r"^[A-Da-d][1-9]\d?\s*[-_.)]?\s+(?=\S)"),                # caras de vinilo: "A1 ", "B2. "
 ]
 _SEPARATORS = re.compile(r"\s+[-–—]\s+|\s*[–—]\s*")
 
 
-def parse_filename(path_or_name: str) -> dict:
-    """Devuelve {'artist', 'title', 'year_hint'} (los dos primeros pueden ser None)."""
+def _has_separator(name: str) -> bool:
+    return bool(_SEPARATORS.search(name)) or name.count("-") == 1
+
+
+def strip_track_number(name: str) -> tuple[str, bool]:
+    """Quita un número de pista inicial. Devuelve (texto, si se quitó algo).
+
+    No se quita si al hacerlo desaparece el separador "Artista - Título" que
+    había (p. ej. "A1 - Caught In The Middle": ahí "A1" es el artista)."""
+    for pat in _TRACK_PATTERNS:
+        m = pat.match(name)
+        if not m or m.end() == 0:
+            continue
+        rest = name[m.end():].strip(" -_.")
+        if not rest:
+            return name, False
+        if _has_separator(name) and not _has_separator(rest):
+            return name, False
+        return rest, True
+    return name, False
+
+
+def parse_filename(path_or_name: str, strip_number: bool = True) -> dict:
+    """Devuelve {'artist', 'title', 'year_hint', 'number_removed'}.
+
+    strip_number=False: sin quitar el número de pista (para reintentar la búsqueda
+    con el texto original cuando la búsqueda limpia no da resultado)."""
     name = os.path.splitext(os.path.basename(path_or_name))[0]
+    name = re.sub(r"\s+", " ", name).strip()
+    removed = False
+    if strip_number:
+        name, removed = strip_track_number(name)
     name = name.replace("_", " ")
     name = re.sub(r"\s+", " ", name).strip()
 
@@ -42,13 +77,6 @@ def parse_filename(path_or_name: str) -> dict:
     name = _CURLY.sub("", name)
     name = re.sub(r"\s+", " ", name).strip(" -_.")
 
-    # numeración inicial (solo un patrón, para no comerse títulos como "2 Unlimited")
-    for pat in _LEADING_PATTERNS:
-        stripped = pat.sub("", name, count=1)
-        if stripped != name and stripped.strip():
-            name = stripped.strip(" -_.")
-            break
-
     parts = [p.strip() for p in _SEPARATORS.split(name) if p.strip()]
     if len(parts) < 2 and name.count("-") == 1:
         parts = [p.strip() for p in name.split("-") if p.strip()]
@@ -58,7 +86,42 @@ def parse_filename(path_or_name: str) -> dict:
         title = " - ".join(rest) if rest else parts[1]
     else:
         artist, title = None, (parts[0] if parts else None)
-    return {"artist": artist or None, "title": title or None, "year_hint": year_hint}
+    return {"artist": artist or None, "title": title or None, "year_hint": year_hint, "number_removed": removed}
+
+
+_BARE_NUMBER = re.compile(r"^\d{1,3}\s+(?=\S)")
+
+
+def alt_query(path_or_name: str) -> tuple[str | None, str | None] | None:
+    """Segunda búsqueda si la primera no da nada:
+    - si se quitó un número de pista, con el texto original;
+    - si empieza por un número sin cero ni separador ("12 DJ X - Tema"), sin él.
+    Devuelve (artista, título) o None si no hay alternativa distinta."""
+    main = parse_filename(path_or_name)
+    if main["number_removed"]:
+        alt = parse_filename(path_or_name, strip_number=False)
+    else:
+        name = os.path.basename(path_or_name)
+        if not _BARE_NUMBER.match(name):
+            return None
+        alt = parse_filename(_BARE_NUMBER.sub("", name, count=1))
+    pair = (alt["artist"], alt["title"])
+    return pair if pair != (main["artist"], main["title"]) and alt["title"] else None
+
+
+def search_text(artist: str | None, title: str | None) -> str:
+    return f"{artist} - {title}" if artist and title else (title or artist or "")
+
+
+def split_search_text(text: str) -> tuple[str | None, str | None]:
+    """'Artista - Título' -> (artista, título). Sin separador: solo título."""
+    text = (text or "").strip()
+    parts = [p.strip() for p in _SEPARATORS.split(text) if p.strip()]
+    if len(parts) < 2 and text.count("-") == 1:
+        parts = [p.strip() for p in text.split("-") if p.strip()]
+    if len(parts) >= 2:
+        return parts[0], " - ".join(parts[1:])
+    return None, (parts[0] if parts else None)
 
 
 def _strip_accents(s: str) -> str:

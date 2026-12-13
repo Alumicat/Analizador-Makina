@@ -18,7 +18,7 @@ from typing import Callable
 
 from .. import db
 from ..config import Config
-from ..filename_parser import same_artist, same_title
+from ..filename_parser import alt_query, same_artist, same_title, search_text, split_search_text
 from . import acoustid, discogs, musicbrainz
 from .. import review
 from .http import Client, OfflineError, ServiceError
@@ -153,21 +153,16 @@ class Identifier:
             candidates += ac
             high += [c for c in ac if c["score"] >= ACOUSTID_HIGH]
 
-        # 3) Texto
+        # 3) Texto: "Artista - Título" (sin números de pista); si no da nada, la alternativa
         if not high:
-            artist, title = t["artist"], t["title"]
-            if title:
-                recs = musicbrainz.search_recordings(self.client, artist, title)
-                mb = [c for c in musicbrainz.candidates_from_recordings(recs)
-                      if same_title(c["title"], title) and (not artist or same_artist(c["artist"], artist))]
-                for c in mb:
-                    if self._duration_ok(c.get("duration"), duration):
-                        high.append(c)
-                candidates += mb
-                if self.use_discogs:
-                    dc = self._discogs(artist, title, duration)
-                    candidates += dc
-                    high += [c for c in dc if c.get("_high")]
+            for artist, title in self.text_queries(t):
+                self.conn.execute("UPDATE tracks SET last_search=? WHERE id=?",
+                                  (search_text(artist, title), track_id))
+                n_before = len(candidates)
+                mb_high, dc = self._text_search(artist, title, duration, candidates)
+                high += mb_high
+                if len(candidates) > n_before:
+                    break
 
         for c in candidates:
             c.pop("_high", None)
@@ -205,6 +200,37 @@ class Identifier:
         self.conn.commit()
         self.stats["unidentified"] += 1
         return "unidentified"
+
+    @staticmethod
+    def text_queries(t) -> list[tuple[str | None, str]]:
+        """Búsquedas de texto en orden. El texto de búsqueda editado por el usuario manda."""
+        if t["search_text"]:
+            a, ti = split_search_text(t["search_text"])
+            return [(a, ti)] if ti else []
+        out = []
+        if t["title"]:
+            out.append((t["artist"], t["title"]))
+        if t["artist_src"] in ("filename", None) or t["title_src"] in ("filename", None):
+            alt = alt_query(t["filename"])
+            if alt and alt not in out:
+                out.append(alt)
+        return out
+
+    def _text_search(self, artist, title, duration, candidates: list) -> tuple[list, list]:
+        high = []
+        recs = musicbrainz.search_recordings(self.client, artist, title)
+        mb = [c for c in musicbrainz.candidates_from_recordings(recs)
+              if same_title(c["title"], title) and (not artist or same_artist(c["artist"], artist))]
+        for c in mb:
+            if self._duration_ok(c.get("duration"), duration):
+                high.append(c)
+        candidates += mb
+        dc = []
+        if self.use_discogs:
+            dc = self._discogs(artist, title, duration)
+            candidates += dc
+            high += [c for c in dc if c.get("_high")]
+        return high, dc
 
     @staticmethod
     def _duration_ok(a, b) -> bool:

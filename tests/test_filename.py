@@ -13,7 +13,9 @@ CASES = [
     ("07 Rave Channel - Oh! Shit (Free Download).mp3", "Rave Channel", "Oh! Shit"),
     ("Artista-Titulo.ogg", "Artista", "Titulo"),
     ("B2. Central Rock – Flash (Radio Edit).mp3", "Central Rock", "Flash"),
-    ("12 Dj Sammy - Sunlight [www.makinamania.com].mp3", "Dj Sammy", "Sunlight"),
+    # sin cero ni separador: por regla no se quita (podría ser "2 Unlimited");
+    # la búsqueda alternativa sin el número lo cubre (alt_query)
+    ("12 Dj Sammy - Sunlight [www.makinamania.com].mp3", "12 Dj Sammy", "Sunlight"),
     ("(05) Bit Pulse - Destination.mp3", "Bit Pulse", "Destination"),
 ]
 
@@ -40,3 +42,10 @@ def test_normalized_matching():
     assert same_artist("Pastis & Buenri", "Buenri")
     assert same_artist("DJ Skudero vs. Ramirez", "ramirez")
     assert not same_title("Tema Uno", "Tema Dos")
+
+
+def test_alt_query():
+    from analizador_makina.filename_parser import alt_query
+    assert alt_query("12 Dj Sammy - Sunlight.mp3") == ("Dj Sammy", "Sunlight")
+    assert alt_query("01 - DJ Sammy - Rave.mp3") == ("01", "DJ Sammy - Rave")
+    assert alt_query("DJ Sammy - Rave.mp3") is None
