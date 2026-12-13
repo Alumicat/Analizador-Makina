@@ -1,7 +1,7 @@
 # Estado del trabajo (para retomar desde otra sesión)
 
 Última actualización: 13-12-2026. Rama de trabajo: `claude/dreamy-wright-6y06vk` (no hay PR ni
-fusión con `main`: no se ha pedido). Versión en el código: **0.2.3** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
+fusión con `main`: no se ha pedido). Versión en el código: **0.2.4** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
 
 ## Repositorio
 
@@ -69,7 +69,13 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 - La sesión no puede crear etiquetas (el proxy lo impide): cada versión la etiqueta el usuario desde la
   web (Releases → Draft a new release → etiqueta nueva sobre la rama → Publish).
 
-## 0.2.3 (en el código; pendiente de etiqueta)
+## 0.2.4 (en el código; pendiente de etiqueta)
+
+Solo empaquetado: `docs/Guia para amigos - LEEME.txt` (UTF-8 con BOM, CRLF; `.gitattributes`
+lo protege) se copia al zip desde `scripts/build_exe.ps1`. `tests/test_guia.py` comprueba que
+cita los textos reales de la interfaz.
+
+## 0.2.3 (publicada como v0.2.3)
 
 Correcciones tras probar la 0.2.2 en Windows: escaneo de varias carpetas (KeyError 'retry'),
 «Todas las carpetas» y ✕ en el filtro de carpeta, reintentos espaciados y pausa de 60 s ante

@@ -3,6 +3,13 @@
 Formato: una sección por versión (`## [X.Y.Z] - fecha`). Las notas de cada Release
 de GitHub salen de aquí.
 
+## [0.2.4] - 2026-12-13
+
+### Guía para amigos
+- El zip incluye **Guia para amigos - LEEME.txt**, junto a `AnalizadorMakina.exe`: cómo descargar, abrir,
+  actualizar y usar la app sin conocimientos técnicos. Se abre con el Bloc de notas.
+- La aplicación no cambia: ni la base de datos ni la configuración.
+
 ## [0.2.3] - 2026-12-13
 
 ### Correcciones

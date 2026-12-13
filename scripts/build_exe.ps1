@@ -112,6 +112,8 @@ if (Test-Path "bin\FFMPEG_LICENSE.txt") { Copy-Item "bin\FFMPEG_LICENSE.txt" "$A
 Copy-Item "bin\FUENTES_FFMPEG_FPCALC.txt" "$App\bin\" -Force
 Copy-Item "LICENSE" "$App\LICENSE.txt" -Force
 Copy-Item "README.md" "$App\LEEME.md" -Force
+# Guía sencilla para quien no sabe de informática (se abre con el Bloc de notas)
+Copy-Item "docs\Guia para amigos - LEEME.txt" "$App\" -Force
 Copy-Item "THIRD_PARTY.md" "$App\" -Force
 if (Test-Path "CHANGELOG.md") { Copy-Item "CHANGELOG.md" "$App\NOVEDADES.md" -Force }
 # La versión instalada (la lee el actualizador para el informe de resultado)
