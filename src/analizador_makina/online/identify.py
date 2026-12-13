@@ -86,19 +86,28 @@ class Identifier:
                     return "detenido"
                 try:
                     self.identify_track(tid)
+                    self.conn.execute("UPDATE tracks SET ident_error=NULL WHERE id=?", (tid,))
                     db.task_done(self.conn, tid, "identify")
                 except OfflineError as e:
                     log.warning("Sin conexión; la identificación se retomará más tarde: %s", e)
-                    db.task_failed(self.conn, tid, "identify", f"Sin conexión: {e}", retry_in=60, max_attempts=10_000)
+                    db.mark_retry(self.conn, tid, str(e))
+                    db.task_failed(self.conn, tid, "identify", str(e), retry_in=60, max_attempts=10_000)
                     return "sin conexión"
                 except ServiceError as e:
                     self.stats["errors"] += 1
-                    log.warning("Error de servicio en tema %s: %s", tid, e)
-                    row = self.conn.execute("SELECT attempts FROM queue WHERE track_id=? AND task='identify'",
-                                            (tid,)).fetchone()
-                    attempts = row["attempts"] if row else 0
-                    db.task_failed(self.conn, tid, "identify", str(e),
-                                   retry_in=(60 * 2 ** attempts) if e.retry else None)
+                    log.warning("Tema %s: %s", tid, e)
+                    if e.retry:
+                        # 503, 429...: pendiente de reintento. Unos pocos reintentos automáticos
+                        # espaciados; después espera a "Reintentar identificación" o a que se
+                        # vuelva a analizar la carpeta.
+                        db.mark_retry(self.conn, tid, str(e))
+                        row = self.conn.execute("SELECT attempts FROM queue WHERE track_id=? AND task='identify'",
+                                                (tid,)).fetchone()
+                        attempts = row["attempts"] if row else 0
+                        wait_s = max(300 * 2 ** attempts, e.retry_after or 0)
+                        db.task_failed(self.conn, tid, "identify", str(e), retry_in=wait_s, max_attempts=3)
+                    else:
+                        db.task_failed(self.conn, tid, "identify", str(e), retry_in=None)
                 except Exception as e:  # noqa: BLE001
                     self.stats["errors"] += 1
                     log.exception("Error identificando tema %s", tid)

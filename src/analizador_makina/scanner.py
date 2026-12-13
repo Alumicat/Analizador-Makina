@@ -144,6 +144,11 @@ def scan_folder(conn, folder: str, progress: Callable[[int, str], None] | None =
                 db.mark_status(conn, r["id"], "not_found", commit=False)
                 stats["not_found"] += 1
         conn.commit()
+        # los que se quedaron "pendiente de reintento" (503, sin red) se vuelven a buscar
+        retry = db.retry_ids(conn, folder)
+        if retry:
+            db.enqueue(conn, retry, "identify", force=True, priority=1)
+        stats["retry"] = len(retry)
     return stats
 
 

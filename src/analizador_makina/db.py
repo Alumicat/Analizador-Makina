@@ -341,6 +341,26 @@ def count_pending(conn, task: str, folder: str | None = None) -> int:
     return conn.execute(sql, params).fetchone()[0]
 
 
+def mark_retry(conn, track_id: int, error: str) -> None:
+    """Fallo de red o de servicio: 'pendiente de reintento', nunca 'sin identificar'.
+    Solo cambia el estado si el tema aún no tenía año confirmado."""
+    conn.execute("""UPDATE tracks SET ident_error=?,
+                    year_status=CASE WHEN year_status IN ('pending','unidentified','retry')
+                                      AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')
+                                     THEN 'retry' ELSE year_status END
+                    WHERE id=?""", (error[:300], track_id))
+    conn.commit()
+
+
+def retry_ids(conn, folder: str | None = None) -> list[int]:
+    sql = "SELECT id FROM tracks WHERE year_status='retry' AND status='ok'"
+    params: list = []
+    if folder:
+        sql += " AND (folder=? OR folder LIKE ?)"
+        params = [folder, folder.rstrip("\\/") + os.sep + "%"]
+    return [r[0] for r in conn.execute(sql, params)]
+
+
 def task_done(conn, track_id: int, task: str, commit: bool = True) -> None:
     conn.execute("UPDATE queue SET state='done', last_error=NULL WHERE track_id=? AND task=?", (track_id, task))
     if commit:

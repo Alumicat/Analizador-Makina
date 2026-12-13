@@ -184,3 +184,67 @@ def test_discogs_revoked_token_marks_invalid():
     assert ident.identify_track(tid) == "unidentified"
     assert ident.use_discogs is False
     assert ident.cfg.discogs_status == discogs_account.STATUS_INVALID
+
+
+def test_503_is_retry_not_unidentified(caplog):
+    import logging
+    conn, tid, ident = make({"musicbrainz": ({}, 503)}, track={"artist": ("DJ X", "tag"), "title": ("Tema", "tag")})
+    db.enqueue(conn, [tid], "identify")
+    conn.execute("UPDATE tracks SET analyzed=1")
+    conn.commit()
+    with caplog.at_level(logging.WARNING):
+        ident.process_pending()
+    t = db.get_track(conn, tid)
+    assert t["year_status"] == "retry"
+    assert "musicbrainz.org" in t["ident_error"] and "503" in t["ident_error"]
+    assert any("MusicBrainz (musicbrainz.org): HTTP 503" in r.getMessage() for r in caplog.records)
+    q = conn.execute("SELECT state, next_try FROM queue WHERE track_id=?", (tid,)).fetchone()
+    assert q["state"] == "pending" and q["next_try"] > 0
+
+
+def test_retry_after_and_limiter_counts_retries():
+    from analizador_makina.online.http import RateLimiter, parse_retry_after
+    assert parse_retry_after("7") == 7.0
+    assert parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 0.0
+    assert parse_retry_after(None) is None
+    lim = RateLimiter(1000.0)
+    calls = {"n": 0}
+
+    class S:
+        headers = {}
+
+        def request(self, *a, **k):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                r = FakeResp({}, 503)
+                r.headers = {"Retry-After": "0"}     # sin esperas reales en la prueba
+                return r
+            return FakeResp({"ok": 1})
+    conn = db.connect(library.db_path())
+    c = http.Client(conn, session=S(), sleep=lambda s: None)
+    assert c.request_json("GET", "https://musicbrainz.org/ws/2/x", limiter=lim) == {"ok": 1}
+    assert lim.count == 3                          # los reintentos también cuentan
+
+
+def test_long_retry_after_gives_up():
+    class R(FakeResp):
+        def __init__(self):
+            super().__init__({}, 503)
+            self.headers = {"Retry-After": "3600"}
+
+    class S:
+        headers = {}
+
+        def request(self, *a, **k):
+            return R()
+    conn = db.connect(library.db_path())
+    c = http.Client(conn, session=S(), sleep=lambda s: None, use_limits=False)
+    with pytest.raises(http.ServiceError) as e:
+        c.request_json("GET", "https://api.acoustid.org/v2/lookup", limiter=None)
+    assert e.value.retry_after == 3600 and e.value.host == "api.acoustid.org"
+
+
+def test_user_agent():
+    from analizador_makina import USER_AGENT, __version__
+    assert USER_AGENT == f"AnalizadorMakina/{__version__} (https://github.com/Alumicat/Analizador-Makina)"
+    assert http.make_session().headers["User-Agent"] == USER_AGENT
