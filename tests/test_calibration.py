@@ -9,7 +9,7 @@ def _ref(conn, i, vocal_flag, bpm_true, bpm_raw, rng, direction):
     emb = rng.standard_normal(vocal.EMB_DIM) * 0.5 + (1 if vocal_flag else -1) * direction * 0.4
     db.save_analysis(conn, tid, {"bpm_raw": bpm_raw, "vocal_features": {k: 0.0 for k in vocal.FEATURE_NAMES},
                                  "embedding": emb})
-    calibration.confirm_field(conn, tid, "vtype", "vocal" if vocal_flag else "melodia")
+    calibration.assign_section(conn, tid, "Makina", "vocal" if vocal_flag else "melodia")
     calibration.confirm_field(conn, tid, "bpm", bpm_true)
     calibration.confirm_field(conn, tid, "year", 1997)
     db.save_ident(conn, tid, 1997 if i % 3 else None, "tag" if i % 3 else "none", "high" if i % 3 else "none")

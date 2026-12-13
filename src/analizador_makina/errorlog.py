@@ -39,7 +39,7 @@ def setup() -> logging.Logger:
 def build_report(max_lines: int = 80, extra: dict | None = None) -> str:
     """Versión, sistema y últimos avisos/errores, listo para pegar."""
     lines = [
-        f"Analizador Makina {__version__}",
+        f"Ordena tu música (Analizador Makina) {__version__}",
         f"Sistema: {platform_utils.system_description()}",
         f"Ejecutable empaquetado: {'sí' if getattr(sys, 'frozen', False) else 'no'}",
         f"ffmpeg: {platform_utils.bin_path('ffmpeg') or 'NO ENCONTRADO'}",

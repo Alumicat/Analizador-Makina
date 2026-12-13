@@ -34,7 +34,7 @@ def _refs(conn, rng, direction, n=24, **kw):
         tid = _track(conn, f"Artista Secreto {i} - Tema", "/musica/Referencias")
         conn.execute("UPDATE tracks SET is_reference=1, duration=240 WHERE id=?", (tid,))
         db.save_analysis(conn, tid, _result(rng, direction, v, **kw))
-        calibration.confirm_field(conn, tid, "vtype", "vocal" if v else "melodia")
+        calibration.assign_section(conn, tid, "Makina", "vocal" if v else "melodia")
     conn.commit()
 
 

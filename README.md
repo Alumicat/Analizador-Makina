@@ -1,4 +1,6 @@
-# Analizador Makina
+# Ordena tu música
+
+(Antes «Analizador Makina»: el ejecutable, la carpeta de datos y el repositorio conservan ese nombre.)
 
 Aplicación de escritorio para Windows que analiza una biblioteca de música (makina, hardtrance, hardcore…)
 y muestra por tema el **año**, si es **melodía o vocal**, el **BPM**, la **tonalidad**, la **duración** y la
@@ -57,8 +59,8 @@ pregunta a quien te la pasó.
 2. Pulsa **Analizar esta carpeta**. Verás el progreso abajo a la izquierda.
 3. Se abre el asistente **Conectar Discogs** (ver más abajo). Es opcional: con **Más tarde** lo saltas y
    la app funciona igual; lo tienes siempre en **Herramientas → Conectar Discogs** y en **Ajustes**.
-4. Recomendado: **Herramientas → Calibración** con 10-20 temas tuyos para que el detector de melodía/vocal
-   aprenda tu criterio.
+4. Recomendado: la pestaña **Calibración**, con temas tuyos en cada sección (género y tipo), para que el
+   detector de melodía/vocal aprenda tu criterio.
 
 ### 4. Analizar poco a poco
 
@@ -167,16 +169,30 @@ o **Ajustes → Discogs**:
 - Discogs limita las consultas a unas **60 por minuto**: con miles de temas la búsqueda puede tardar **más
   de una hora**. Es normal y puede quedarse en segundo plano.
 
-### 7. Calibración (Herramientas → Calibración)
+### 7. Calibración (pestaña «Calibración»)
 
-1. **Añadir temas de referencia**: elige 10-20 temas sueltos que conozcas bien (mínimo 5 melódicos y 5
-   vocales). No se mueven ni se copian.
-2. Cuando estén analizados, escribe o confirma los datos reales (tipo, BPM, tono, año). Lo confirmado queda
-   **verificado** (en verde).
-3. **Calcular calibración**: muestra el acierto de melodía/vocal, el error medio de BPM, cuántos años
-   coinciden con lo identificado y cuántos quedaron sin identificar.
-4. Propone **reentrenar el detector de melodía/vocal** con tus temas (con su umbral) y un **rango de BPM**.
-   Tú decides si aplicarlo; **Volver a valores por defecto** lo deshace.
+Es una pestaña de la ventana principal: la barra de reproducción sigue abajo y puedes escuchar cada tema
+(▶ en su fila) mientras revisas.
+
+1. Hay una **sección por género y tipo** (Makina melódico, Makina vocal, Hardtrance melódico...), según la
+   lista de géneros de Ajustes («Otros» no tiene). En cada una, **Añadir temas de referencia ...** (o
+   arrastra archivos desde el Explorador). Lo ideal: 10 o más por sección. No se mueven ni se copian.
+2. Poner un tema en una sección **confirma** su tipo y su género. «Mover a» lo cambia de sección (también
+   varios seleccionados); «Quitar» lo saca de las referencias sin borrarlo de la biblioteca.
+3. Las referencias de versiones anteriores están en **Sin género asignado**: selecciónalas y muévelas a su
+   género.
+4. **Reentrenar**: acierto por sección, matriz de confusión y lista de referencias que el modelo no
+   reconoce como de su sección (escúchalas: puede que estén mal puestas). Propone el detector de tipo
+   reentrenado (con su umbral), un **rango de BPM** y, solo si cada género tiene 10 referencias y el acierto
+   supera el 80 %, la **sugerencia de género por audio** («Sugerido (audio)», nunca pisa un género que ya
+   tengas). Tú decides qué aplicar; **Volver a valores por defecto** lo deshace.
+
+### Filas completas (columna «Completo»)
+
+Marca la casilla con candado cuando un tema esté terminado: la fila queda bloqueada (nadie la cambia, ni
+tú por error ni el reanálisis, la identificación o la calibración). Se puede seguir escuchando, marcando
+como escuchada y exportando. Para editarla, desmárcala (pide confirmación). Filtro «Completo» y contador
+en la barra de estado.
 
 El acierto que se propone tras reentrenar se mide **solo con temas que el modelo no vio**: cada tema se
 predice con un modelo entrenado sin él (y sin sus copias: mismo contenido, misma huella acústica o mismo

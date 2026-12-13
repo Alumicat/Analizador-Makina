@@ -3,6 +3,52 @@
 Formato: una sección por versión (`## [X.Y.Z] - fecha`). Las notas de cada Release
 de GitHub salen de aquí.
 
+## [0.2.2] - 2026-12-13
+
+### Nombre
+- La aplicación pasa a llamarse **Ordena tu música** (título de la ventana, Acerca de, avisos).
+  El ejecutable sigue siendo `AnalizadorMakina.exe`, la carpeta de datos `%APPDATA%\AnalizadorMakina`
+  y el paquete `AnalizadorMakina-X.Y.Z-windows.zip`: el actualizador y tus datos no cambian de sitio.
+
+### Reproducir
+- El botón de la primera columna es ahora un icono dibujado (triángulo de play de 18 px, color de
+  acento, nítido en pantallas de alta densidad) que se resalta al pasar el ratón.
+- En la fila que suena aparece el icono de pausa; un clic alterna pausa y reproducir.
+
+### Calibración por género y tipo
+- La calibración es una **pestaña** de la ventana principal: la barra de reproducción sigue visible y
+  puedes escuchar los temas mientras los revisas.
+- Una **sección por género y tipo** (Makina melódico, Makina vocal, Hardtrance melódico...), generadas
+  desde la lista de géneros de Ajustes («Otros» no tiene secciones). Si añades un género, aparecen sus dos
+  secciones.
+- Cada sección: **Añadir temas de referencia ...** (varios archivos a la vez o arrastrando desde el
+  Explorador), reproducir, mover a otra sección (uno o varios), quitar, contador y aviso si tiene menos de 10.
+- Añadir un tema a una sección le confirma su tipo y su género; moverlo los cambia. Quitarlo de las
+  referencias no lo borra de la biblioteca ni toca el archivo (sus datos se quedan como manuales).
+- **Reentrenar**: entrena el detector de tipo con todas las secciones y muestra el acierto por sección, la
+  matriz de confusión y la lista de referencias que el modelo no reconoce como de su sección, para
+  revisarlas escuchándolas. Nada se aplica sin confirmar.
+- **Género por audio**: solo se puede activar si cada género tiene al menos 10 referencias y el acierto en
+  temas apartados supera el 80 %. Si no, la app dice por qué y no sugiere nada. Lo sugerido aparece como
+  «Sugerido (audio)» y nunca cambia un género que ya tengas.
+- «Exportar datos de diagnóstico (sin audio)» incluye ahora el género y la sección.
+- Tus referencias anteriores con el tipo confirmado pasan a la sección temporal **Sin género asignado**
+  de su tipo; desde ahí se mueven a su género seleccionando varias a la vez. No se pierde ninguna.
+
+### Filas completas
+- Nueva columna **Completo** (casilla y candado). Una fila completa queda bloqueada: no se puede editar ni
+  desde la tabla ni desde el panel de detalle, y no la cambian el reanálisis, la identificación, un enlace
+  de Discogs, la calibración ni las migraciones. Las acciones en bloque la saltan y dicen cuántas.
+- Siguen funcionando: la propia casilla, Escuchada (también la automática), abrir carpeta, reproducir,
+  exportar y el estado «no encontrado».
+- Desmarcarla pide confirmación. Si al marcarla faltan año, tipo o género, la app avisa.
+- Las filas completas tienen un tono suave. Hay un filtro «Completo: sí/no» y un contador en la barra de
+  estado. No se usan como referencia: el entrenamiento usa solo las secciones de la calibración.
+
+### Datos
+- La base de datos pasa al esquema 3, con copia de seguridad previa. La autocomprobación (también la que
+  se hace tras actualizar) migra una base de datos de ejemplo con referencias antes de dar el visto bueno.
+
 ## [0.2.1] - 2026-12-13
 
 - Versión de prueba del actualizador: la barra de reproducción, sin ningún tema sonando, dice ahora

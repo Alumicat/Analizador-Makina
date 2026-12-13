@@ -64,6 +64,7 @@ class PlayerBar(QWidget):
     goto_requested = Signal(int)     # track_id del tema que suena
     track_started = Signal(int)
     track_stopped = Signal()
+    playing_changed = Signal(bool)   # suena (True) o en pausa/parado (False)
 
     def __init__(self, listened_seconds: int = 15, volume: int = 80, parent=None):
         super().__init__(parent)
@@ -205,7 +206,14 @@ class PlayerBar(QWidget):
     def _on_state(self, state):
         from PySide6.QtMultimedia import QMediaPlayer
 
-        self.btn_play.setText("⏸" if state == QMediaPlayer.PlayingState else "▶")
+        playing = state == QMediaPlayer.PlayingState
+        self.btn_play.setText("⏸" if playing else "▶")
+        self.playing_changed.emit(playing)
+
+    def is_playing(self) -> bool:
+        from PySide6.QtMultimedia import QMediaPlayer
+
+        return self.player.playbackState() == QMediaPlayer.PlayingState
 
     def _on_error(self, err, msg=""):
         log.warning("Error del reproductor con %s: %s %s", self.path, err, msg)

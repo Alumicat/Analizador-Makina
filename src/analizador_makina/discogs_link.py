@@ -137,6 +137,9 @@ def _int(v):
 
 def apply(conn, cfg, track_id: int, info: LinkInfo, track: TrackOption | None, use_master_year: bool) -> dict:
     """Aplica año, artista, título y sello con origen 'manual (Discogs)' y sugiere el género."""
+    if db.is_locked(conn, track_id):
+        raise LinkError("El tema está marcado como completo: desmárcalo en la columna «Completo» para "
+                        "aplicar un enlace de Discogs.")
     year = info.master_year if (use_master_year and info.master_year) else (info.year or info.master_year)
     applied = {}
     if year:

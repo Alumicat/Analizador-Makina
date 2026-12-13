@@ -9,6 +9,9 @@
 - Cada migración va en una transacción: si algo falla, se deshace (ROLLBACK) y,
   si aun así la base de datos no quedara en la versión de partida, se restaura
   la copia. Nunca se borra una columna ni una fila del usuario.
+- Desde la versión 3 existen las filas "completas" (tracks.locked=1): ninguna
+  migración posterior puede cambiar sus datos (toda sentencia UPDATE sobre
+  tracks debe llevar "locked=0"; una prueba lo vigila).
 """
 from __future__ import annotations
 
@@ -115,6 +118,19 @@ MIGRATIONS: dict[int, tuple[str, list[str]]] = {
                           AND (last_error LIKE '%HTTP 5%' OR last_error LIKE '%Sin conexión%'
                                OR last_error LIKE '%reintentos%'))""",
     ]),
+    3: ("0.2.2: filas completas (bloqueadas) y secciones de calibración por género y tipo", [
+        "ALTER TABLE tracks ADD COLUMN locked INTEGER NOT NULL DEFAULT 0",   # columna "Completo"
+        "ALTER TABLE tracks ADD COLUMN ref_genre TEXT",    # sección de calibración: género (NULL = sin asignar)
+        "ALTER TABLE tracks ADD COLUMN ref_type TEXT",     # sección de calibración: 'melodia' | 'vocal'
+        "CREATE INDEX IF NOT EXISTS idx_tracks_locked ON tracks(locked)",
+        # Las referencias que ya tenían el tipo confirmado pasan a la sección temporal
+        # "Sin género asignado" de su tipo. Las demás siguen siendo referencias (sin tipo):
+        # no se pierde ninguna. No cambia ningún dato del tema, solo su sección.
+        """UPDATE tracks SET ref_type=vtype
+               WHERE is_reference=1 AND locked=0 AND vtype IN ('melodia', 'vocal')
+                 AND (vtype_src IN ('manual', 'discogs_manual')
+                      OR id IN (SELECT track_id FROM verified WHERE field='vtype'))""",
+    ]),
 }
 
 LATEST = max(MIGRATIONS)
@@ -168,9 +184,11 @@ def _has_user_data(conn) -> bool:
         return False
 
 
-def migrate(conn: sqlite3.Connection, db_path: str, fail_at: int | None = None) -> list[int]:
-    """Lleva la base de datos a la última versión. Devuelve las versiones aplicadas.
-    fail_at: solo para las pruebas (simula un fallo en esa migración)."""
+def migrate(conn: sqlite3.Connection, db_path: str, fail_at: int | None = None,
+            target: int | None = None) -> list[int]:
+    """Lleva la base de datos a la última versión (o a `target`, solo para las pruebas).
+    Devuelve las versiones aplicadas. fail_at: solo para las pruebas (simula un fallo)."""
+    latest = LATEST if target is None else min(target, LATEST)
     version = current_version(conn)
     if version == 0:
         conn.executescript(SCHEMA_V1)
@@ -180,14 +198,14 @@ def migrate(conn: sqlite3.Connection, db_path: str, fail_at: int | None = None) 
     if version > LATEST:
         raise MigrationError(f"La base de datos es de una versión más nueva de la app (esquema {version}). "
                              "Instala la última versión; no se ha tocado nada.")
-    if version == LATEST:
+    if version >= latest:
         return []
     backup = make_backup(conn, db_path, version) if _has_user_data(conn) else None
     applied = []
     old_iso = conn.isolation_level
     conn.isolation_level = None          # transacciones explícitas
     try:
-        for v in range(version + 1, LATEST + 1):
+        for v in range(version + 1, latest + 1):
             desc, stmts = MIGRATIONS[v]
             conn.execute("BEGIN IMMEDIATE")
             if current_version(conn) >= v:      # otra conexión ya la aplicó
@@ -227,3 +245,54 @@ def _restore(conn, backup: str) -> None:
 
 def list_backups(db_path: str) -> list[str]:
     return sorted(glob.glob(os.path.join(backup_dir(db_path), "biblioteca_v*.sqlite")), key=os.path.getmtime)
+
+
+def sample_check(tmpdir: str) -> str:
+    """Autocomprobación (--selftest, también tras actualizar): crea una base de datos
+    de 0.1.0 con datos de ejemplo (incluidas referencias con y sin tipo confirmado),
+    la migra a la última versión y comprueba que no se pierde nada."""
+    p = os.path.join(tmpdir, "migracion_prueba.sqlite")
+    c = sqlite3.connect(p)
+    c.executescript(SCHEMA_V1)
+    c.execute("INSERT INTO meta VALUES('schema', '1')")
+    c.execute("INSERT INTO folders VALUES('C:\\\\Musica', 1.0)")
+    sample = [  # id, ref, vtype, vtype_src, verificado
+        (1, 1, "vocal", "manual", True), (2, 1, "melodia", "analysis", True),
+        (3, 1, "vocal", "analysis", False), (4, 0, "melodia", "manual", False)]
+    for tid, ref, vt, vsrc, ver in sample:
+        c.execute("""INSERT INTO tracks(id, identity, path, folder, filename, artist, artist_src, title, title_src,
+                     year, year_src, vtype, vtype_src, bpm, bpm_src, listened, comment, is_reference, analyzed)
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  (tid, f"id{tid}", f"C:\\Musica\\t{tid}.mp3", "C:\\Musica", f"t{tid}.mp3", f"DJ {tid}", "manual",
+                   f"Tema ñ {tid}", "tag", 1995 + tid, "manual", vt, vsrc, 170.0 + tid, "manual", tid % 2,
+                   f"comentario {tid}", ref, 1))
+        if ver:
+            c.execute("INSERT INTO verified VALUES(?, 'vtype')", (tid,))
+        c.execute("INSERT INTO analysis(track_id, bpm_raw, embedding) VALUES(?, ?, ?)", (tid, 88.0, b"\0\0" * 1024))
+    c.commit()
+    c.row_factory = sqlite3.Row
+    before = [dict(r) for r in c.execute("SELECT * FROM tracks ORDER BY id")]
+    applied = migrate(c, p)
+    after = {r["id"]: dict(r) for r in c.execute("SELECT * FROM tracks ORDER BY id")}
+    problems = []
+    if current_version(c) != LATEST:
+        problems.append(f"versión {current_version(c)} en vez de {LATEST}")
+    if len(after) != len(before):
+        problems.append("se han perdido temas")
+    for old in before:
+        new = after.get(old["id"], {})
+        for k, v in old.items():
+            if k != "year_status" and new.get(k) != v:
+                problems.append(f"tema {old['id']}: {k} cambió")
+    want = {1: "vocal", 2: "melodia", 3: None, 4: None}
+    for tid, rt in want.items():
+        if after.get(tid, {}).get("ref_type") != rt:
+            problems.append(f"tema {tid}: sección {after.get(tid, {}).get('ref_type')} en vez de {rt}")
+    if sum(r["is_reference"] for r in after.values()) != 3:
+        problems.append("se ha perdido alguna referencia")
+    if not list_backups(p):
+        problems.append("no se hizo copia de seguridad")
+    c.close()
+    if problems:
+        raise MigrationError("; ".join(problems))
+    return f"esquema 1 → {LATEST} OK ({len(after)} temas, 3 referencias; pasos {applied})"

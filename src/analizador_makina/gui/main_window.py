@@ -1,4 +1,4 @@
-"""Ventana principal de Analizador Makina."""
+"""Ventana principal de Ordena tu música (nombre interno: Analizador Makina)."""
 from __future__ import annotations
 
 import csv
@@ -10,17 +10,18 @@ from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDockWidget, QFileDialog,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox,
-                               QTableView, QVBoxLayout, QWidget)
+                               QTabWidget, QTableView, QVBoxLayout, QWidget)
 
 from .. import APP_NAME, __version__, config as config_mod, db, discogs_account, library, platform_utils, review
 from ..musical_key import ALL_CAMELOT, camelot_name
-from .delegates import GenreDelegate, ListenedDelegate
+from .calibration_view import CalibrationView
+from .delegates import GenreDelegate, ListenedDelegate, LockDelegate, PlayDelegate
 from .detail_panel import DetailPanel
-from .dialogs import CalibrationDialog, FirstRunDialog, SettingsDialog, copy_error_report
+from .dialogs import FirstRunDialog, SettingsDialog, copy_error_report
 from .discogs_wizard import ConnectDiscogsDialog, IdentityWorker
 from .player import PlayerBar
 from .review_dialog import ReviewDialog
-from .table_model import COL, COLUMNS, ID_ROLE, Filters, TrackFilterProxy, TrackTableModel
+from .table_model import COL, COLUMNS, ID_ROLE, LOCKED_MSG, Filters, TrackFilterProxy, TrackTableModel
 from .workers import AnalysisWorker, IdentifyWorker, ScanWorker
 
 log = logging.getLogger("analizador.gui")
@@ -63,6 +64,10 @@ class MainWindow(QMainWindow):
             self.table.setColumnWidth(i, int(self.cfg.column_widths.get(c.key, c.width)))
             self.table.setColumnHidden(i, c.key in self.cfg.hidden_columns)
         self.table.setItemDelegateForColumn(COL["listened"], ListenedDelegate(self.table))
+        self.table.setItemDelegateForColumn(COL["play"], PlayDelegate(self.table))
+        self.table.setItemDelegateForColumn(COL["locked"], LockDelegate(self.table))
+        self.table.setMouseTracking(True)                       # resalte del botón de reproducir
+        self.table.viewport().setAttribute(Qt.WA_Hover, True)
         self.table.setItemDelegateForColumn(COL["genre"], GenreDelegate(lambda: list(self.cfg.genres), self.table))
         self.table.clicked.connect(self._cell_clicked)
         self.table.doubleClicked.connect(self._cell_double_clicked)
@@ -75,18 +80,35 @@ class MainWindow(QMainWindow):
         central = QWidget()
         cl = QVBoxLayout(central)
         cl.setContentsMargins(4, 4, 4, 4)
-        cl.addWidget(filters)
-        cl.addWidget(self.table, 1)
+        lib = QWidget()
+        ll = QVBoxLayout(lib)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(filters)
+        ll.addWidget(self.table, 1)
         self.lbl_rows = QLabel()
-        cl.addWidget(self.lbl_rows)
+        ll.addWidget(self.lbl_rows)
+        # C2a: la calibración es una pestaña: la barra de reproducción sigue visible debajo
+        self.tabs = QTabWidget()
+        self.tabs.addTab(lib, "Biblioteca")
+        self.calibration = CalibrationView(self.conn, self.cfg)
+        self.tabs.addTab(self.calibration, "Calibración")
+        self.tabs.currentChanged.connect(self._tab_changed)
+        cl.addWidget(self.tabs, 1)
         self.player = PlayerBar(self.cfg.listened_seconds, self.cfg.volume)
         self.player.listened_reached.connect(self._auto_listened)
         self.player.error.connect(lambda m: QMessageBox.warning(self, APP_NAME, m))
-        self.player.track_started.connect(self.model.set_playing)
-        self.player.track_stopped.connect(lambda: self.model.set_playing(None))
+        self.player.track_started.connect(self._player_started)
+        self.player.track_stopped.connect(self._player_stopped)
+        self.player.playing_changed.connect(self._player_state)
         self.player.goto_requested.connect(self.goto_playing)
         cl.addWidget(self.player)
         self.setCentralWidget(central)
+        self.calibration.play_requested.connect(self.play_or_pause)
+        self.calibration.analyze_requested.connect(lambda: self.start_analysis(None))
+        self.calibration.reanalyze_requested.connect(self.reanalyze)
+        self.calibration.data_changed.connect(self._track_changed)
+        self.calibration.settings_changed.connect(self._settings_changed)
+        self.calibration.show_requested.connect(self._show_in_library)
 
         # --- paneles
         self._build_folder_dock()
@@ -138,7 +160,7 @@ class MainWindow(QMainWindow):
         h = mb.addMenu("&Herramientas")
         self.act_review = h.addAction("Revisar años...", self.open_review)
         h.addSeparator()
-        h.addAction("Calibración...", self.open_calibration)
+        h.addAction("Calibración", self.open_calibration)
         h.addAction("Ajustes...", self.open_settings)
         h.addAction("Conectar Discogs...", self.open_discogs_wizard)
         h.addAction("Reintentar identificación de todos los sin identificar y pendientes",
@@ -167,6 +189,9 @@ class MainWindow(QMainWindow):
         layout.insertWidget(0, self.discogs_banner)
         self.lbl_discogs_status = QLabel()
         self.statusBar().addPermanentWidget(self.lbl_discogs_status)
+        self.lbl_locked = QLabel()
+        self.lbl_locked.setToolTip("Temas marcados como completos (bloqueados)")
+        self.statusBar().addPermanentWidget(self.lbl_locked)
 
     def _build_folder_dock(self):
         w = QWidget()
@@ -275,6 +300,8 @@ class MainWindow(QMainWindow):
         self.f_missing = QCheckBox("Mostrar no encontrados")
         self.f_missing.setChecked(True)
         self.f_ref = QCheckBox("Solo referencias")
+        self.f_locked = QComboBox()
+        self.f_locked.addItems(["Completo: todos", "Completo: sí", "Completo: no"])
         self.lbl_folder_filter = QLabel("")
         b_clear = QPushButton("Limpiar filtros")
         b_clear.clicked.connect(self.clear_filters)
@@ -303,6 +330,7 @@ class MainWindow(QMainWindow):
         g.addWidget(self.f_genre, 0, 7)
         g.addWidget(self.lbl_folder_filter, 0, 8)
         g.addWidget(b_clear, 1, 7)
+        g.addWidget(self.f_locked, 1, 8)
         self._folder_filter: str | None = None
         self._filter_timer = QTimer(self)
         self._filter_timer.setSingleShot(True)
@@ -312,7 +340,8 @@ class MainWindow(QMainWindow):
             wdg.textChanged.connect(lambda _=None: self._filter_timer.start())
         for wdg in (self.f_ymin, self.f_ymax, self.f_bmin, self.f_bmax):
             wdg.valueChanged.connect(lambda _=None: self._filter_timer.start())
-        for wdg in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode, self.f_genre):
+        for wdg in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode, self.f_genre,
+                    self.f_locked):
             wdg.currentIndexChanged.connect(lambda _=None: self._filter_timer.start())
         self.f_cmode.currentIndexChanged.connect(lambda _=None: self.f_ctext.setEnabled(self.f_cmode.currentData() == "contains"))
         self.f_missing.toggled.connect(lambda _=None: self._filter_timer.start())
@@ -352,6 +381,7 @@ class MainWindow(QMainWindow):
             show_missing=self.f_missing.isChecked(),
             folder=self._folder_filter,
             only_reference=self.f_ref.isChecked(),
+            locked={1: True, 2: False}.get(self.f_locked.currentIndex()),
         )
         self.proxy.set_filters(f)
         self._update_counts()
@@ -359,7 +389,7 @@ class MainWindow(QMainWindow):
     def clear_filters(self):
         widgets = (self.f_text, self.f_ctext, self.f_ymin, self.f_ymax, self.f_bmin, self.f_bmax,
                    self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode,
-                   self.f_missing, self.f_ref, self.f_genre)
+                   self.f_missing, self.f_ref, self.f_genre, self.f_locked)
         for w in widgets:
             w.blockSignals(True)
         self.f_text.clear()
@@ -368,7 +398,8 @@ class MainWindow(QMainWindow):
         self.f_ymax.setValue(1899)
         self.f_bmin.setValue(0)
         self.f_bmax.setValue(0)
-        for c in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode, self.f_genre):
+        for c in (self.f_type, self.f_listened, self.f_key, self.f_ext, self.f_ystat, self.f_cmode, self.f_genre,
+                  self.f_locked):
             c.setCurrentIndex(0)
         self.f_missing.setChecked(True)
         self.f_ref.setChecked(False)
@@ -389,6 +420,8 @@ class MainWindow(QMainWindow):
         total = self.model.rowCount()
         shown = self.proxy.rowCount()
         self.lbl_rows.setText(f"{shown} de {total} temas")
+        n_locked = sum(1 for r in self.model.rows if r.get("locked"))
+        self.lbl_locked.setText(f"🔒 {n_locked} de {total} completos")
 
     # ------------------------------------------------------------------ tabla
     def _source_row(self, proxy_index: QModelIndex) -> int:
@@ -405,7 +438,12 @@ class MainWindow(QMainWindow):
         key = COLUMNS[index.column()].key
         t = self._track_at(index)
         if key == "play":
-            self.play(t["id"])
+            self.play_or_pause(t["id"])
+        elif key == "locked":
+            ids = self.selected_ids()
+            if t["id"] not in ids or len(ids) < 2:
+                ids = [t["id"]]
+            self.set_locked(ids, not bool(t.get("locked")))
         elif key == "open":
             self.open_folder_of(t["id"])
         elif key == "listened":
@@ -421,8 +459,15 @@ class MainWindow(QMainWindow):
         # B1: un clic en Tipo no hace nada; el tipo se corrige en el panel de detalle
 
     def _cell_double_clicked(self, index: QModelIndex):
+        key = COLUMNS[index.column()].key
+        if key in ("play", "locked", "listened", "open"):
+            return                      # ya lo gestiona el clic simple
+        t = self._track_at(index)
+        if COLUMNS[index.column()].editable and t.get("locked"):
+            self.statusBar().showMessage(LOCKED_MSG, 8000)
+            return
         if not COLUMNS[index.column()].editable:
-            self.play(self._track_at(index)["id"])
+            self.play(t["id"])
 
     def _row_changed(self, current: QModelIndex, _prev):
         if current.isValid():
@@ -451,6 +496,9 @@ class MainWindow(QMainWindow):
         m.addAction(f"Marcar como escuchada ({len(ids)})", lambda: self._set_listened(ids, True))
         m.addAction(f"Marcar como no escuchada ({len(ids)})", lambda: self._set_listened(ids, False))
         m.addSeparator()
+        m.addAction(f"🔒 Marcar como completo ({len(ids)})", lambda: self.set_locked(ids, True))
+        m.addAction(f"Desmarcar completo ({len(ids)})...", lambda: self.set_locked(ids, False))
+        m.addSeparator()
         m.addAction(f"Exportar selección ({len(ids)})...", lambda: self.export_selection(ids))
         m.addSeparator()
         m.addAction("Reanalizar", lambda: self.reanalyze(ids))
@@ -463,6 +511,7 @@ class MainWindow(QMainWindow):
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def accept_best(self, ids):
+        ids, skipped_locked = db.split_locked(self.conn, ids)
         rev = [tid for tid in ids if (db.get_track(self.conn, tid) or {"year_status": None})["year_status"] == "review"]
         if len(rev) > 1 and QMessageBox.question(
                 self, APP_NAME, f"¿Aceptar la mejor candidata de año en {len(rev)} temas?\n"
@@ -471,7 +520,8 @@ class MainWindow(QMainWindow):
         done, skipped = review.accept_best(self.conn, rev)
         for tid in rev:
             self._track_changed(tid)
-        self.statusBar().showMessage(f"Año aceptado en {done} temas" + (f", {skipped} omitidos" if skipped else ""))
+        self.statusBar().showMessage(f"Año aceptado en {done} temas" + (f", {skipped} omitidos" if skipped else "")
+                                     + self._skipped_text(skipped_locked), 10000)
         self._update_review_action()
 
     def open_review(self):
@@ -511,6 +561,45 @@ class MainWindow(QMainWindow):
                               "AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')").fetchone()[0]
         self.act_review.setText(f"Revisar años ({n})...")
 
+    # ------------------------------------------------------------------ C3: filas completas
+    @staticmethod
+    def _skipped_text(n: int) -> str:
+        return f" — {n} completos saltados" if n else ""
+
+    def set_locked(self, ids: list[int], value: bool) -> bool:
+        """Marca o desmarca como completo. Desmarcar pide confirmación; marcar, solo si faltan
+        año, tipo o género. Devuelve True si se cambió."""
+        rows = [db.get_track(self.conn, t) for t in ids]
+        rows = [r for r in rows if r is not None and bool(r["locked"]) != value]
+        if not rows:
+            return False
+        if value:
+            missing = [(r, db.missing_key_fields(r)) for r in rows]
+            missing = [(r, m) for r, m in missing if m]
+            if missing:
+                lines = [f"• {r['artist'] or ''} — {r['title'] or r['filename']}: falta {', '.join(m)}".replace(
+                    "•  — ", "• ") for r, m in missing[:10]]
+                if len(missing) > 10:
+                    lines.append(f"... y {len(missing) - 10} más")
+                if QMessageBox.question(self, APP_NAME, "Faltan datos: ¿marcar como completo igualmente?\n\n"
+                                        + "\n".join(lines), QMessageBox.Yes | QMessageBox.No,
+                                        QMessageBox.No) != QMessageBox.Yes:
+                    return False
+        else:
+            if QMessageBox.question(
+                    self, APP_NAME, f"¿Desbloquear {len(rows)} tema{'s' if len(rows) != 1 else ''}?\n\n"
+                    "Volverán a poder editarse, y los procesos automáticos (reanálisis, identificación, "
+                    "calibración) podrán cambiar sus datos no manuales.",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                return False
+        changed = [r["id"] for r in rows]
+        db.set_locked(self.conn, changed, value)
+        for tid in changed:
+            self._track_changed(tid)
+        self._update_counts()
+        self.calibration.schedule_reload()
+        return True
+
     def _set_listened(self, ids, val):
         db.set_listened(self.conn, ids, val)
         for tid in ids:
@@ -549,6 +638,25 @@ class MainWindow(QMainWindow):
         name = f"{t['artist'] or ''} — {t['title'] or t['filename']}".strip(" —")
         self.player.play_track(tid, t["path"], name)
 
+    def play_or_pause(self, tid: int):
+        """C1: en la fila que suena, un clic alterna pausa y reproducir."""
+        if tid == self.player.track_id:
+            self.player.toggle()
+        else:
+            self.play(tid)
+
+    def _player_started(self, tid: int):
+        self.model.set_playing(tid)
+        self.calibration.set_playing(tid, self.player.is_playing())
+
+    def _player_stopped(self):
+        self.model.set_playing(None)
+        self.calibration.set_playing(None, False)
+
+    def _player_state(self, playing: bool):
+        self.model.set_playing_active(playing)
+        self.calibration.set_playing(self.player.track_id, playing)
+
     def _auto_listened(self, tid: int):
         db.set_listened(self.conn, [tid], True)
         self.model.refresh_track(tid)
@@ -563,10 +671,19 @@ class MainWindow(QMainWindow):
                                 "se recupera solo por su huella.")
 
     def reanalyze(self, ids):
-        library.enqueue_reanalysis(self.conn, ids)
-        self.start_analysis(None)
+        skipped = library.enqueue_reanalysis(self.conn, ids)
+        if skipped:
+            self.statusBar().showMessage(f"Reanálisis: {len(ids) - skipped} en cola{self._skipped_text(skipped)}",
+                                         10000)
+        if len(ids) > skipped:
+            self.start_analysis(None)
 
     def reidentify(self, ids):
+        ids, skipped = db.split_locked(self.conn, ids)
+        if skipped:
+            self.statusBar().showMessage(f"Identificación: {len(ids)} en cola{self._skipped_text(skipped)}", 10000)
+        if not ids:
+            return
         db.enqueue(self.conn, ids, "identify", force=True, priority=5)
         self.start_identification()
 
@@ -574,13 +691,17 @@ class MainWindow(QMainWindow):
         """Todos los 'sin identificar' y 'pendiente de reintento' (los manuales no se tocan)."""
         ids = [r["id"] for r in self.conn.execute(
             "SELECT id FROM tracks WHERE status='ok' AND analyzed=1 AND year_status IN ('unidentified','retry') "
-            "AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')")]
+            "AND locked=0 AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')")]
+        skipped = self.conn.execute(
+            "SELECT COUNT(*) FROM tracks WHERE status='ok' AND analyzed=1 AND year_status IN ('unidentified','retry') "
+            "AND locked=1 AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')").fetchone()[0]
         self.conn.execute("UPDATE queue SET state='pending', next_try=0, attempts=0 "
                           "WHERE task='identify' AND state IN ('pending','error')")
         self.conn.commit()
         if ids:
             db.enqueue(self.conn, ids, "identify", force=True, priority=3)
-        self.statusBar().showMessage(f"Reintentando la identificación de {len(ids)} temas", 8000)
+        self.statusBar().showMessage(f"Reintentando la identificación de {len(ids)} temas"
+                                     + self._skipped_text(skipped), 8000)
         self.start_identification()
 
     # ------------------------------------------------------------------ carpetas
@@ -673,6 +794,7 @@ class MainWindow(QMainWindow):
         self.analysis_worker = AnalysisWorker(self.cfg, folder, self)
         self.analysis_worker.progress.connect(self._analysis_progress)
         self.analysis_worker.track_done.connect(self._queue_refresh)
+        self.analysis_worker.track_done.connect(self._maybe_reload_calibration)
         self.analysis_worker.finished_analysis.connect(self._analysis_done)
         self.btn_pause.setEnabled(True)
         self.btn_pause.setText("⏸ Pausa")
@@ -683,6 +805,12 @@ class MainWindow(QMainWindow):
         self.progress.setTextVisible(True)
         self.analysis_worker.start()
         self.start_identification(folder)
+
+    def _maybe_reload_calibration(self, tid: int):
+        if self.tabs.currentWidget() is self.calibration:
+            t = db.get_track(self.conn, tid)
+            if t is not None and t["is_reference"]:
+                self.calibration.schedule_reload()
 
     def _analysis_progress(self, done, total, path):
         self.progress.setRange(0, max(total, 1))
@@ -840,7 +968,7 @@ class MainWindow(QMainWindow):
         # los temas sin año o por revisar se vuelven a buscar, ahora también en Discogs
         ids = [r["id"] for r in self.conn.execute(
             "SELECT id FROM tracks WHERE status='ok' AND analyzed=1 AND year_status IN ('unidentified','review') "
-            "AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')")]
+            "AND locked=0 AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')")]
         if ids:
             self.reidentify(ids)
 
@@ -854,19 +982,20 @@ class MainWindow(QMainWindow):
         clf = library.load_classifier()
         if clf is None:
             self.lbl_model.setText("<span style='color:#b26a00'>⚠ El detector de melodía/vocal aún no está "
-                                   "entrenado: el Tipo queda sin clasificar. Usa Herramientas → Calibración.</span>")
+                                   "entrenado: el Tipo queda sin clasificar. Usa la pestaña Calibración.</span>")
         else:
             self.lbl_model.setText(f"<span style='color:#555'>Detector de voz: {clf.description}</span>")
 
     def open_calibration(self):
-        dlg = CalibrationDialog(self.conn, self.cfg, self)
-        dlg.analyze_requested.connect(lambda: self.start_analysis(None))
-        dlg.reanalyze_requested.connect(self.reanalyze)
-        dlg.data_changed.connect(self._track_changed)
-        dlg.settings_changed.connect(self._settings_changed)
-        if self.analysis_worker:
-            self.analysis_worker.track_done.connect(lambda _tid: dlg.reload() if dlg.isVisible() else None)
-        dlg.exec()
+        self.tabs.setCurrentWidget(self.calibration)
+
+    def _tab_changed(self, i: int):
+        if self.tabs.widget(i) is self.calibration:
+            self.calibration.reload()
+
+    def _show_in_library(self, tid: int):
+        self.tabs.setCurrentIndex(0)
+        self.select_track(tid)
 
     def open_settings(self):
         dlg = SettingsDialog(self.cfg, self, conn=self.conn)
@@ -877,6 +1006,7 @@ class MainWindow(QMainWindow):
             self._fill_genre_filter()
             self.model.reload()
             self.apply_filters()
+            self.calibration.reload()        # C2b: la lista de géneros genera las secciones
 
     def _settings_changed(self):
         library.recompute_from_analysis(self.conn, self.cfg, library.load_classifier())

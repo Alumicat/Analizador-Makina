@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog
 
 from .. import APP_NAME, config as config_mod, db, library, platform_utils
 
-TAGS_TEXT = ("Añadir la información de Analizador Makina como etiquetas (año, género, BPM, tonalidad, tipo y "
+TAGS_TEXT = ("Añadir la información de Ordena tu música como etiquetas (año, género, BPM, tonalidad, tipo y "
              "comentario) en las copias. Los originales no se modifican")
 
 

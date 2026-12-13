@@ -84,9 +84,14 @@ class Identifier:
             for tid in ids:
                 if should_stop and should_stop():
                     return "detenido"
+                if db.is_locked(self.conn, tid):
+                    # fila completa: no se identifica de nuevo (sale de la cola sin cambios)
+                    db.task_done(self.conn, tid, "identify")
+                    done += 1
+                    continue
                 try:
                     self.identify_track(tid)
-                    self.conn.execute("UPDATE tracks SET ident_error=NULL WHERE id=?", (tid,))
+                    self.conn.execute("UPDATE tracks SET ident_error=NULL WHERE id=? AND locked=0", (tid,))
                     db.task_done(self.conn, tid, "identify")
                 except OfflineError as e:
                     log.warning("Sin conexión; la identificación se retomará más tarde: %s", e)

@@ -42,6 +42,13 @@ def selftest() -> dict:
 
     check("base_de_datos", _db)
 
+    def _migr():
+        from . import migrations
+
+        return migrations.sample_check(tmp)
+
+    check("migracion", _migr)
+
     def _creds():
         from . import credentials
 
@@ -151,6 +158,22 @@ def selftest() -> dict:
     return res
 
 
+def app_icon_path() -> str | None:
+    """B12: icono propio si está en assets/icono.png (si no, el de por defecto)."""
+    from . import platform_utils
+
+    p = platform_utils.resource_path("assets", "icono.png")
+    return p if os.path.exists(p) else None
+
+
+def _set_icon(app) -> None:
+    p = app_icon_path()
+    if p:
+        from PySide6.QtGui import QIcon
+
+        app.setWindowIcon(QIcon(p))
+
+
 def main(argv=None):
     multiprocessing.freeze_support()
     p = argparse.ArgumentParser(prog="AnalizadorMakina")
@@ -187,6 +210,7 @@ def main(argv=None):
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("AnalizadorMakina")
+    _set_icon(app)
     from .migrations import MigrationError
 
     try:

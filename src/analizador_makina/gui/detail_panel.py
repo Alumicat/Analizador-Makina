@@ -97,6 +97,12 @@ class DetailPanel(QWidget):
         self.lbl_title.setStyleSheet("font-size: 14px; font-weight: bold")
         self.lbl_title.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.lbl_title)
+        self.lbl_locked = QLabel("🔒 <b>Completo</b>: esta fila está bloqueada y no se puede editar. Para cambiarla, "
+                                 "desmarca la casilla «Completo» en la tabla (pide confirmación).")
+        self.lbl_locked.setWordWrap(True)
+        self.lbl_locked.setStyleSheet("background:#eef1f6; color:#2f4f7f; padding:6px; border:1px solid #c5cfdd")
+        self.lbl_locked.setVisible(False)
+        lay.addWidget(self.lbl_locked)
         form = QFormLayout()
         self.fields = {}
         for key, label in [("year", "Año"), ("vtype", "Tipo"), ("genre", "Género"), ("label", "Sello"),
@@ -212,6 +218,10 @@ class DetailPanel(QWidget):
         row2.addWidget(b2)
         lay.addLayout(row2)
         lay.addStretch(1)
+        # C3: lo que se desactiva en una fila completa (reproducir y abrir carpeta siguen)
+        self._edit_widgets = [self.cmb_type, self.btn_type, self.cmb_genre, self.btn_genre, self.btn_genre_ok,
+                              self.ed_search, self.btn_search, self.ed_link, self.btn_link, self.cands,
+                              self.btn_best, self.btn_use, self.btn_save, b1, b2]
         self.setEnabled(False)
 
     # ------------------------------------------------------------------ mostrar
@@ -234,6 +244,7 @@ class DetailPanel(QWidget):
             return
         t = dict(t)
         ver = db.verified_fields(self.conn, track_id)
+        locked = bool(t.get("locked"))
 
         def src(k):
             s = db.SOURCE_LABELS.get(t.get(f"{k}_src"), "")
@@ -249,7 +260,8 @@ class DetailPanel(QWidget):
         self.fields["vtype"].setText((TYPE_LABELS.get(t["vtype"]) or "Sin clasificar") + src("vtype") + prob)
         self.cmb_type.setCurrentIndex(1 if t["vtype"] == "vocal" else 0)
         g = t.get("genre") or ""
-        sug = " <i>sugerido</i>" if t.get("genre_src") == "suggested" else ""
+        sug = {"suggested": " <i>sugerido</i>", "audio_suggested": " <i>sugerido (audio)</i>"}.get(
+            t.get("genre_src") or "", "")
         self.fields["genre"].setText((g or "—") + (sug or src("genre")))
         self.cmb_genre.blockSignals(True)
         self.cmb_genre.clear()
@@ -259,7 +271,7 @@ class DetailPanel(QWidget):
         self.cmb_genre.addItems(items)
         self.cmb_genre.setCurrentText(g)
         self.cmb_genre.blockSignals(False)
-        self.btn_genre_ok.setVisible(t.get("genre_src") == "suggested")
+        self.btn_genre_ok.setVisible(t.get("genre_src") in db.SUGGESTED_SOURCES)
         self.fields["label"].setText((t.get("label") or "—") + src("label"))
         self.fields["bpm"].setText(("—" if t["bpm"] is None else f"{t['bpm']:.2f}") + src("bpm"))
         k = t["musical_key"]
@@ -307,10 +319,27 @@ class DetailPanel(QWidget):
         self.btn_use.setEnabled(bool(ranked))
         self.btn_best.setEnabled(bool(ranked) and t["year_src"] not in ("manual", "discogs_manual"))
         self.comment.setPlainText(t["comment"] or "")
+        self.lbl_locked.setVisible(locked)
+        for w in self._edit_widgets:
+            w.setEnabled(not locked)
+        self.btn_use.setEnabled(not locked and bool(ranked))
+        self.btn_best.setEnabled(not locked and bool(ranked) and t["year_src"] not in ("manual", "discogs_manual"))
+        self.comment.setReadOnly(locked)
+
+    def _blocked(self) -> bool:
+        """Fila completa: no se edita (aviso y nada más)."""
+        if self.track_id is not None and db.is_locked(self.conn, self.track_id):
+            QMessageBox.information(self, APP_NAME, "Este tema está marcado como completo: desmárcalo en la "
+                                    "columna «Completo» para editarlo.")
+            self.show_track(self.track_id)
+            return True
+        return False
 
     # ------------------------------------------------------------------ tipo y género
     def _change_type(self):
         if self.track_id is None:
+            return
+        if self._blocked():
             return
         t = db.get_track(self.conn, self.track_id)
         new = self.cmb_type.currentData()
@@ -329,12 +358,16 @@ class DetailPanel(QWidget):
     def _save_genre(self):
         if self.track_id is None:
             return
+        if self._blocked():
+            return
         g = self.cmb_genre.currentText().strip()
         db.set_field(self.conn, self.track_id, "genre", g or None, "manual")
         self._emit_changed()
 
     def _confirm_genre(self):
         if self.track_id is None:
+            return
+        if self._blocked():
             return
         genres.confirm(self.conn, self.track_id)
         self._emit_changed()
@@ -343,13 +376,14 @@ class DetailPanel(QWidget):
     def _search_again(self):
         if self.track_id is None:
             return
+        if self._blocked():
+            return
         t = db.get_track(self.conn, self.track_id)
         text = self.ed_search.text().strip()
         default = search_text(t["artist"], t["title"])
         # solo se guarda si el usuario lo cambió (si no, sigue mandando el nombre/las etiquetas)
         value = text if (text and text != default) else None
-        self.conn.execute("UPDATE tracks SET search_text=? WHERE id=?", (value, self.track_id))
-        self.conn.commit()
+        db.set_search_text(self.conn, self.track_id, value)
         self.reidentify_requested.emit(self.track_id)
         self.lbl_search.setText("Buscando de nuevo...")
 
@@ -357,7 +391,7 @@ class DetailPanel(QWidget):
     def _use_link(self):
         from ..discogs_link import LinkError, parse_url
 
-        if self.track_id is None or (self._link_worker and self._link_worker.isRunning()):
+        if self.track_id is None or (self._link_worker and self._link_worker.isRunning()) or self._blocked():
             return
         url = self.ed_link.text().strip()
         try:
@@ -395,7 +429,11 @@ class DetailPanel(QWidget):
                 return
             track = info.tracks[dlg.list.currentRow()]
             use_master = dlg.chk_master.isChecked() if dlg.has_master_choice else True
-        applied = discogs_link.apply(self.conn, self.cfg, tid, info, track, use_master)
+        try:
+            applied = discogs_link.apply(self.conn, self.cfg, tid, info, track, use_master)
+        except discogs_link.LinkError as e:          # la fila se marcó como completa mientras tanto
+            QMessageBox.warning(self, APP_NAME, str(e))
+            return
         names = {"year": "Año", "artist": "Artista", "title": "Título", "label": "Sello", "genre": "Género sugerido"}
         msg = "\n".join(f"{names[k]}: {v}" for k, v in applied.items() if v)
         self.changed.emit(tid)
@@ -408,13 +446,15 @@ class DetailPanel(QWidget):
         from ..online.identify import choose_candidate
 
         r = self.cands.currentRow()
-        if self.track_id is None or r < 0 or r >= len(self._cand_rows):
+        if self.track_id is None or r < 0 or r >= len(self._cand_rows) or self._blocked():
             return
         choose_candidate(self.conn, self.track_id, self._cand_rows[r]["id"])
         self._emit_changed()
 
     def _accept_best(self):
         if self.track_id is None:
+            return
+        if self._blocked():
             return
         review.accept_best(self.conn, [self.track_id])
         self._emit_changed()
@@ -425,6 +465,8 @@ class DetailPanel(QWidget):
 
     def _save_comment(self):
         if self.track_id is None:
+            return
+        if self._blocked():
             return
         db.set_comment(self.conn, self.track_id, self.comment.toPlainText())
         self.changed.emit(self.track_id)

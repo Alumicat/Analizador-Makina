@@ -5,6 +5,8 @@ import os
 
 ROOT = os.path.abspath(os.getcwd())
 SRC = os.path.join(ROOT, "src")
+# B12: icono del .exe (lo genera build_exe.ps1 si existe src/analizador_makina/assets/icono.png)
+ICON = os.path.join(ROOT, "build", "icono.ico")
 
 block_cipher = None
 excludes = [
@@ -20,7 +22,8 @@ a = Analysis(
     [os.path.join(ROOT, "scripts", "launcher.py")],
     pathex=[SRC],
     binaries=[],
-    datas=[(os.path.join(SRC, "analizador_makina", "models"), os.path.join("analizador_makina", "models"))],
+    datas=[(os.path.join(SRC, "analizador_makina", "models"), os.path.join("analizador_makina", "models")),
+           (os.path.join(SRC, "analizador_makina", "assets"), os.path.join("analizador_makina", "assets"))],
     hiddenimports=["analizador_makina._build_info", "PySide6.QtMultimedia",
                    # solo los usa Exportar selección (importación diferida)
                    "mutagen", "mutagen.id3", "mutagen.flac", "mutagen.oggvorbis", "mutagen.oggopus",
@@ -40,5 +43,6 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    icon=ICON if os.path.exists(ICON) else None,
 )
 coll = COLLECT(exe, a.binaries, a.zipfiles, a.datas, strip=False, upx=False, name="AnalizadorMakina")

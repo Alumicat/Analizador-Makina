@@ -97,6 +97,11 @@ Write-Host "Versión $version"
 
 if (Test-Path "build") { Remove-Item -Recurse -Force "build" }
 if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
+# B12: icono (solo si se ha puesto src\analizador_makina\assets\icono.png)
+if (Test-Path "src\analizador_makina\assets\icono.png") {
+    python scripts\make_icon.py "src\analizador_makina\assets\icono.png" "build\icono.ico"
+    if ($LASTEXITCODE -ne 0) { throw "No se pudo generar el icono" }
+} else { Write-Host "Sin icono propio (src\analizador_makina\assets\icono.png): se usa el de por defecto." }
 python -m PyInstaller --noconfirm --clean scripts\AnalizadorMakina.spec
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller falló" }
 

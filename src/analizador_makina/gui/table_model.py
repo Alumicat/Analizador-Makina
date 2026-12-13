@@ -13,6 +13,7 @@ from PySide6.QtGui import QBrush, QColor, QFont
 
 from .. import db
 from ..musical_key import camelot_name, parse_key
+from .delegates import LOCKED_ROLE, PLAY_STATE_ROLE
 
 SORT_ROLE = Qt.UserRole + 1
 ID_ROLE = Qt.UserRole + 2
@@ -28,9 +29,11 @@ class Column:
 
 
 COLUMNS = [
-    Column("play", "▷", 30, tooltip="Reproducir (▶ = el que suena ahora)"),
+    Column("play", "", 38, tooltip="Reproducir; en la fila que suena, pausa / continuar"),
     Column("open", "📁", 30, tooltip="Abrir la carpeta en el Explorador"),
     Column("listened", "Escuchada", 78),
+    Column("locked", "Completo", 80, tooltip="Fila completa: bloqueada, nada la modifica (ni tú ni los procesos\n"
+                                              "automáticos). Para editarla, desmárcala (pide confirmación)."),
     Column("artist", "Artista", 180, True),
     Column("title", "Título", 220, True),
     Column("year", "Año", 55, True),
@@ -53,6 +56,8 @@ STATUS_LABELS = {"ok": "", "not_found": "No encontrado", "error": "Error"}
 TYPE_LABELS = {"melodia": "Melodía", "vocal": "Vocal", "dudoso": "Dudoso", None: "", "": ""}
 PLAYING_BG = QColor("#ffe7a3")
 LISTENED_BG = QColor("#2e9e44")
+LOCKED_BG = QColor("#eef1f6")      # fila completa: tono sutil que no dificulta la lectura
+LOCKED_MSG = "Este tema está marcado como completo: desmárcalo en la columna «Completo» para editarlo."
 
 
 def fmt_duration(sec) -> str:
@@ -92,9 +97,18 @@ class TrackTableModel(QAbstractTableModel):
         self.on_error = None  # callback(msg) para avisos de validación
         self.on_changed = None  # callback(track_id)
         self.playing_id: int | None = None
+        self.playing_active = False     # suena (True) o está en pausa (False)
+
+    def set_playing_active(self, active: bool):
+        self.playing_active = bool(active)
+        i = self.index_by_id.get(self.playing_id)
+        if i is not None:
+            self.dataChanged.emit(self.index(i, 0), self.index(i, 0))
 
     def set_playing(self, track_id: int | None):
         old, self.playing_id = self.playing_id, track_id
+        if track_id is None:
+            self.playing_active = False
         for tid in (old, track_id):
             i = self.index_by_id.get(tid)
             if i is not None:
@@ -146,7 +160,7 @@ class TrackTableModel(QAbstractTableModel):
             return Qt.NoItemFlags
         f = Qt.ItemIsEnabled | Qt.ItemIsSelectable
         c = COLUMNS[index.column()]
-        if c.editable:
+        if c.editable and not self.rows[index.row()].get("locked"):
             f |= Qt.ItemIsEditable
         # "Escuchada" no es ItemIsUserCheckable: el clic lo gestiona la ventana
         # (para poder marcar varias filas seleccionadas de una vez)
@@ -170,11 +184,17 @@ class TrackTableModel(QAbstractTableModel):
         if role == Qt.CheckStateRole and key == "listened":
             return Qt.Checked if r["listened"] else Qt.Unchecked
         playing = r["id"] == self.playing_id
+        if role == PLAY_STATE_ROLE:
+            return "pause" if (playing and self.playing_active) else "play"
+        if role == LOCKED_ROLE:
+            return bool(r.get("locked"))
         if role == Qt.BackgroundRole:
             if key == "listened" and r["listened"]:
                 return QBrush(LISTENED_BG)
             if playing:
                 return QBrush(PLAYING_BG)
+            if r.get("locked"):
+                return QBrush(LOCKED_BG)
             return None
         if role == SORT_ROLE:
             return self._sort_key(r, key)
@@ -191,7 +211,7 @@ class TrackTableModel(QAbstractTableModel):
                 return QBrush(QColor("#b26a00"))
             if key == "vtype" and r.get("vtype") == "dudoso":
                 return QBrush(QColor("#b26a00"))
-            if key == "genre" and r.get("genre_src") == "suggested":
+            if key == "genre" and r.get("genre_src") in db.SUGGESTED_SOURCES:
                 return QBrush(QColor("#777777"))
         if role == Qt.FontRole:
             f = QFont()
@@ -203,7 +223,7 @@ class TrackTableModel(QAbstractTableModel):
                     and r.get(f"{key}_src") in ("manual", "discogs_manual"):
                 f.setBold(True)
                 changed = True
-            if key == "genre" and r.get("genre_src") == "suggested":
+            if key == "genre" and r.get("genre_src") in db.SUGGESTED_SOURCES:
                 f.setItalic(True)
                 changed = True
             if changed:
@@ -215,10 +235,10 @@ class TrackTableModel(QAbstractTableModel):
 
     def _display(self, r, key):
         if key == "play":
-            return "▶" if r["id"] == self.playing_id else "▷"
+            return ""          # icono vectorial (PlayDelegate)
         if key == "open":
             return "📁"
-        if key == "listened":
+        if key in ("listened", "locked"):
             return ""
         if key == "year":
             return "" if r["year"] is None else str(r["year"])
@@ -243,7 +263,7 @@ class TrackTableModel(QAbstractTableModel):
         return r.get(key) or ""
 
     def _sort_key(self, r, key):
-        if key in ("year", "bpm", "duration", "bitrate", "listened", "vocal_prob"):
+        if key in ("year", "bpm", "duration", "bitrate", "listened", "vocal_prob", "locked"):
             v = r.get(key)
             return float(v) if v is not None else -1.0
         if key == "musical_key":
@@ -265,14 +285,20 @@ class TrackTableModel(QAbstractTableModel):
                 extra = f"{r['bpm']:.2f} BPM\n"
             if key == "vtype" and r.get("vocal_prob") is not None:
                 extra = f"Probabilidad de vocal: {r['vocal_prob'] * 100:.0f} %\n"
-            if key == "genre" and r.get("genre_src") == "suggested":
+            if key == "genre" and r.get("genre_src") in db.SUGGESTED_SOURCES:
                 extra = "Sugerido: confírmalo en el panel de detalle o elige otro\n"
             if key == "year" and r.get("year_warning"):
                 extra = r["year_warning"] + "\n"
             return f"{extra}Origen: {src}" if src else (extra.strip() or None)
         if key == "status" and r.get("error"):
             return r["error"]
-        if key in ("folder", "play", "open"):
+        if key == "locked":
+            return ("🔒 Completo: fila bloqueada. Desmárcala para editar." if r.get("locked")
+                    else "Marcar como completo (bloquea la fila)")
+        if key == "play":
+            return ("Pausa" if (r["id"] == self.playing_id and self.playing_active) else "Reproducir") + \
+                f"\n{r.get('path')}"
+        if key in ("folder", "open"):
             return r.get("path")
         if key == "comment" and r.get("comment"):
             return r["comment"]
@@ -292,6 +318,10 @@ class TrackTableModel(QAbstractTableModel):
                 self.on_changed(tid)
             return True
         if role != Qt.EditRole:
+            return False
+        if r.get("locked"):
+            if self.on_error:
+                self.on_error(LOCKED_MSG)
             return False
         text = (value or "").strip() if isinstance(value, str) else value
         try:
@@ -359,6 +389,7 @@ class Filters:
     show_missing: bool = True
     folder: str | None = None
     only_reference: bool = False
+    locked: bool | None = None        # Completo: sí / no / todos
 
 
 class TrackFilterProxy(QSortFilterProxyModel):
@@ -400,7 +431,7 @@ class TrackFilterProxy(QSortFilterProxyModel):
                     return False
             elif (r.get("genre") or "").lower() != f.genre.lower():
                 return False
-        if f.genre_suggested and r.get("genre_src") != "suggested":
+        if f.genre_suggested and r.get("genre_src") not in db.SUGGESTED_SOURCES:
             return False
         if f.listened is not None and bool(r["listened"]) != f.listened:
             return False
@@ -432,5 +463,7 @@ class TrackFilterProxy(QSortFilterProxyModel):
             if not (folder == f.folder or folder.startswith(f.folder.rstrip("\\/") + os.sep)):
                 return False
         if f.only_reference and not r["is_reference"]:
+            return False
+        if f.locked is not None and bool(r.get("locked")) != f.locked:
             return False
         return True

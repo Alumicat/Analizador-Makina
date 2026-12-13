@@ -77,7 +77,7 @@ def assign(conn, cfg: config_mod.Config, style: str, genre: str) -> int:
     cfg.genre_map = dict(cfg.genre_map or {})
     cfg.genre_map[norm(style)] = genre
     config_mod.save(cfg)
-    cur = conn.execute("UPDATE tracks SET genre=? WHERE genre_src='suggested' AND lower(genre)=lower(?)",
+    cur = conn.execute("UPDATE tracks SET genre=? WHERE genre_src='suggested' AND locked=0 AND lower(genre)=lower(?)",
                        (genre, style.strip()))
     conn.execute("DELETE FROM unmapped_styles WHERE lower(style)=lower(?)", (style.strip(),))
     conn.commit()

@@ -86,10 +86,18 @@ def test_main_window_flow(qapp, music_folder, tmp_path, monkeypatch):
     w.clear_filters()
 
     # B7: fila que suena resaltada e "Ir al tema" aunque los filtros la oculten
+    from analizador_makina.gui.delegates import PLAY_STATE_ROLE
     from analizador_makina.gui.table_model import LISTENED_BG, PLAYING_BG
     w.model.set_playing(tid)
     row = w.model.index_by_id[tid]
-    assert w.model.data(w.model.index(row, COL["play"])) == "▶"
+    # C1: icono vectorial; en la fila que suena, pausa (si suena) o play (si está en pausa)
+    assert w.model.data(w.model.index(row, COL["play"])) == ""
+    w.model.set_playing_active(True)
+    assert w.model.data(w.model.index(row, COL["play"]), PLAY_STATE_ROLE) == "pause"
+    w.model.set_playing_active(False)
+    assert w.model.data(w.model.index(row, COL["play"]), PLAY_STATE_ROLE) == "play"
+    other = next(r for r in range(w.model.rowCount()) if r != row)
+    assert w.model.data(w.model.index(other, COL["play"]), PLAY_STATE_ROLE) == "play"
     assert w.model.data(w.model.index(row, COL["title"]), Qt.BackgroundRole).color() == PLAYING_BG
     assert w.model.data(w.model.index(row, COL["title"]), Qt.FontRole).bold()
     w.f_text.setText("zzz-no-coincide")
@@ -177,8 +185,9 @@ def test_dialogs_smoke(qapp, monkeypatch):
     d.save()
     assert (config.load().doubt_low, config.load().doubt_high) == (0.3, 0.7)
 
-    cal = dialogs.CalibrationDialog(conn, cfg)
-    assert cal.banner.isVisible() or "Pocas referencias" in cal.banner.text()
+    from analizador_makina.gui.calibration_view import CalibrationView
+    cal = CalibrationView(conn, cfg)
+    assert set(cal.boxes) == {(g, t) for g in ("Makina", "Hardtrance", "Hardcore") for t in ("melodia", "vocal")}
 
     e = ExportOptionsDialog(cfg, 3, 1)
     assert e.chk_tags.isChecked() and e.chk_tags.text() == TAGS_TEXT

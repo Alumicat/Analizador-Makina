@@ -1,7 +1,7 @@
 # Estado del trabajo (para retomar desde otra sesión)
 
 Última actualización: 13-12-2026. Rama de trabajo: `claude/dreamy-wright-6y06vk` (no hay PR ni
-fusión con `main`: no se ha pedido). Versión en el código: **0.2.0** (`src/analizador_makina/__init__.py`).
+fusión con `main`: no se ha pedido). Versión en el código: **0.2.2** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
 
 ## Repositorio
 
@@ -69,6 +69,23 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 - La sesión no puede crear etiquetas (el proxy lo impide): cada versión la etiqueta el usuario desde la
   web (Releases → Draft a new release → etiqueta nueva sobre la rama → Publish).
 
+## 0.2.2 (en el código; pendiente de etiqueta)
+
+- C1 icono de reproducir vectorial (`gui/icons.py`, `PlayDelegate`), pausa en la fila que suena.
+- C2 calibración como pestaña (`gui/calibration_view.py`) con secciones género × tipo
+  (`tracks.ref_genre`, `tracks.ref_type`); tipo entrenado con todas las secciones; género por audio
+  (`genre_model.py`) solo si ≥10 referencias por género y >80 % equilibrado en temas apartados.
+- C3 filas completas (`tracks.locked`): guardas en `db.py` y en análisis, identificación, revisión, enlace
+  de Discogs, calibración y migraciones (una prueba exige `locked=0` en los UPDATE de migraciones ≥3).
+- Migración al esquema 3: referencias con tipo confirmado → «Sin género asignado»; `--selftest` incluye
+  `migraciones.sample_check`.
+- B11 nombre visible «Ordena tu música» (identificadores internos sin cambiar). B12: canalización del icono
+  lista (`src/analizador_makina/assets/icono.png` → `scripts/make_icon.py` → `.ico` en el .exe); el PNG
+  **no ha llegado** todavía.
+- Análisis de diagnóstico del usuario (44 temas, 13-12-2026): acierto equilibrado en temas apartados
+  ~62 %; las clases de voz de YAMNet casi no se activan en su música. Preguntas abiertas al usuario: qué
+  cuenta como «vocal», dos parejas casi idénticas con tipo opuesto, y etiquetar 100-150 temas.
+
 ## Pendiente
 
 1. **Prueba del usuario en Windows** (en curso): 0.2.0 instalada a mano con sus datos; actualizar a la
@@ -76,6 +93,5 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
    `AnalizadorMakina.anterior` y «Tienes la última versión (0.2.1)».
 2. **B2a con datos reales**: pedir al usuario «Reanalizar referencias» y la exportación de datos de
    diagnóstico; medir con `python -m analizador_makina.cli diagnostico <zip>` y decidir.
-3. **Añadidos de nombre e icono**: mencionados por el usuario, pero su detalle no ha llegado a esta
-   sesión. Pedírselo antes de implementar.
+3. **Icono**: falta el PNG del usuario (la canalización está lista).
 4. Sin hacer y sin pedir: fusión con `main` o PR (solo si el usuario lo pide).

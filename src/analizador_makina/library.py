@@ -62,7 +62,10 @@ def load_base_classifier() -> vocal.VocalClassifier | None:
 
 def apply_analysis(conn, track_id: int, res: dict, cfg: config_mod.Config,
                    clf: vocal.VocalClassifier | None, commit: bool = True) -> None:
-    """Guarda el análisis y actualiza BPM, tono y tipo, salvo los manuales."""
+    """Guarda el análisis y actualiza BPM, tono y tipo, salvo los manuales.
+    Una fila completa no se toca (ni su análisis)."""
+    if db.is_locked(conn, track_id):
+        return
     inp = vocal.track_inputs(res.get("vocal_features"), res.get("embedding"),
                              res.get("seg_features"), res.get("seg_embeddings"))
     prob = vocal.predict_track(clf, inp) if clf is not None else None
@@ -78,8 +81,21 @@ def apply_analysis(conn, track_id: int, res: dict, cfg: config_mod.Config,
         db.set_field(conn, track_id, "vtype", vt, "analysis", commit=False)
     if res.get("duration"):
         conn.execute("UPDATE tracks SET duration=COALESCE(duration, ?) WHERE id=?", (res["duration"], track_id))
+    _audio_genre(conn, track_id, inp, res.get("bpm_raw"), cfg)
     if commit:
         conn.commit()
+
+
+def _audio_genre(conn, track_id, inp, bpm_raw, cfg, model=None) -> None:
+    """Género sugerido por el audio, solo si la calibración lo activó (validación > 80 %)."""
+    from . import genre_model
+
+    model = model if model is not None else genre_model.load_active()
+    if model is None:
+        return
+    g = model.predict(genre_model.inputs_with_bpm(inp, analysis_bpm(bpm_raw, cfg)))
+    if g:
+        genre_model.set_audio_genre(conn, track_id, g[0])
 
 
 def analysis_bpm(bpm_raw, cfg) -> float | None:
@@ -96,10 +112,15 @@ def track_inputs_from_row(r) -> dict:
 
 
 def recompute_from_analysis(conn, cfg: config_mod.Config, clf: vocal.VocalClassifier | None) -> int:
-    """Tras cambiar umbral, zona de dudosos, rango de BPM o modelo: recalcula sin volver a analizar."""
+    """Tras cambiar umbral, zona de dudosos, rango de BPM o modelo: recalcula sin volver a analizar.
+    Las filas completas no se recalculan."""
+    from . import genre_model
+
+    gmodel = genre_model.load_active()
     n = 0
-    for r in conn.execute("""SELECT track_id, bpm_raw, vocal_features, embedding, seg_embeddings, seg_features
-                             FROM analysis""").fetchall():
+    for r in conn.execute("""SELECT a.track_id, a.bpm_raw, a.vocal_features, a.embedding, a.seg_embeddings,
+                                    a.seg_features
+                             FROM analysis a JOIN tracks t ON t.id=a.track_id WHERE t.locked=0""").fetchall():
         prob = vocal.predict_track(clf, track_inputs_from_row(r)) if clf is not None else None
         conn.execute("UPDATE analysis SET vocal_prob=? WHERE track_id=?", (prob, r["track_id"]))
         conn.execute("UPDATE tracks SET vocal_prob=? WHERE id=?", (prob, r["track_id"]))
@@ -109,6 +130,8 @@ def recompute_from_analysis(conn, cfg: config_mod.Config, clf: vocal.VocalClassi
         vt = vocal.decide(prob, cfg.vocal_threshold, cfg.doubt_low, cfg.doubt_high)
         if vt is not None:
             db.set_field(conn, r["track_id"], "vtype", vt, "analysis", commit=False)
+        if gmodel is not None:
+            _audio_genre(conn, r["track_id"], track_inputs_from_row(r), r["bpm_raw"], cfg, gmodel)
         n += 1
     conn.commit()
     return n
@@ -201,7 +224,8 @@ class AnalysisRunner:
                     while source and len(in_flight) < limit:
                         tid = source.pop(0)
                         row = db.get_track(conn, tid)
-                        if row is None or row["status"] == "not_found":
+                        if row is None or row["status"] == "not_found" or row["locked"]:
+                            # fila completa: no se analiza ni se reanaliza
                             db.task_done(conn, tid, "analyze")
                             continue
                         submitted.add(tid)
@@ -299,6 +323,9 @@ class AnalysisRunner:
             self.on_result(tid)
 
 
-def enqueue_reanalysis(conn, track_ids: list[int]) -> None:
-    """Reanálisis a petición del usuario (lo manual sigue mandando)."""
-    db.enqueue(conn, track_ids, "analyze", force=True, priority=5)
+def enqueue_reanalysis(conn, track_ids: list[int]) -> int:
+    """Reanálisis a petición del usuario (lo manual sigue mandando).
+    Las filas completas se saltan. Devuelve cuántas se saltaron."""
+    ids, skipped = db.split_locked(conn, track_ids)
+    db.enqueue(conn, ids, "analyze", force=True, priority=5)
+    return skipped

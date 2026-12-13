@@ -5,6 +5,10 @@ Reglas que se aplican aquí y no en la interfaz:
 - Lo manual manda: set_field() nunca sobrescribe un valor manual con otro que no lo sea.
 - Los resultados automáticos (análisis, identificación) se guardan aparte en
   'analysis' e 'ident', para poder recalcular y para la calibración.
+- Una fila "completa" (locked=1) no se modifica: set_field, set_comment,
+  set_verified y los cambios de estado del año la respetan. Solo cambian en
+  ella "Escuchada", la propia marca de completa y la información del archivo
+  (ruta, "no encontrado").
 """
 from __future__ import annotations
 
@@ -16,7 +20,9 @@ from typing import Any, Iterable
 
 from . import migrations
 
-SOURCES = ("tag", "filename", "online", "analysis", "suggested", "manual", "discogs_manual")
+SOURCES = ("tag", "filename", "online", "analysis", "suggested", "audio_suggested", "manual", "discogs_manual")
+# Orígenes de una sugerencia de género sin confirmar
+SUGGESTED_SOURCES = ("suggested", "audio_suggested")
 # Orígenes que solo el usuario produce: nada automático los sobrescribe.
 MANUAL_SOURCES = ("manual", "discogs_manual")
 SOURCE_LABELS = {
@@ -25,6 +31,7 @@ SOURCE_LABELS = {
     "online": "Online",
     "analysis": "Análisis",
     "suggested": "Sugerido",
+    "audio_suggested": "Sugerido (audio)",
     "manual": "Manual",
     "discogs_manual": "Manual (Discogs)",
     None: "",
@@ -73,6 +80,56 @@ def list_folders(conn) -> list[str]:
     return [r["path"] for r in conn.execute("SELECT path FROM folders ORDER BY path")]
 
 
+# --- Filas completas (bloqueadas) ---------------------------------------------------
+
+def is_locked(conn, track_id: int) -> bool:
+    row = conn.execute("SELECT locked FROM tracks WHERE id=?", (track_id,)).fetchone()
+    return bool(row and row["locked"])
+
+
+def locked_ids(conn, track_ids: Iterable[int]) -> set[int]:
+    ids = list(track_ids)
+    out: set[int] = set()
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        out |= {r[0] for r in conn.execute(
+            f"SELECT id FROM tracks WHERE locked=1 AND id IN ({','.join('?' * len(part))})", part)}
+    return out
+
+
+def split_locked(conn, track_ids: Iterable[int]) -> tuple[list[int], int]:
+    """(los que no están completos, cuántos completos se saltan)."""
+    ids = list(track_ids)
+    locked = locked_ids(conn, ids)
+    return [t for t in ids if t not in locked], len(locked)
+
+
+def set_locked(conn, track_ids: Iterable[int], value: bool) -> None:
+    conn.executemany("UPDATE tracks SET locked=?, updated_at=? WHERE id=?",
+                     [(1 if value else 0, time.time(), t) for t in track_ids])
+    conn.commit()
+
+
+KEY_FIELDS = {"year": "año", "vtype": "tipo", "genre": "género"}
+
+
+def missing_key_fields(row) -> list[str]:
+    """Datos clave que faltan antes de marcar como completo (Dudoso no es un tipo)."""
+    out = []
+    if row["year"] in (None, ""):
+        out.append(KEY_FIELDS["year"])
+    if row["vtype"] not in ("melodia", "vocal"):
+        out.append(KEY_FIELDS["vtype"])
+    if not row["genre"]:
+        out.append(KEY_FIELDS["genre"])
+    return out
+
+
+def count_locked(conn) -> tuple[int, int]:
+    r = conn.execute("SELECT COALESCE(SUM(locked), 0), COUNT(*) FROM tracks").fetchone()
+    return int(r[0]), int(r[1])
+
+
 # --- Campos con origen ------------------------------------------------------------
 
 def is_verified(conn, track_id: int, field: str) -> bool:
@@ -85,13 +142,14 @@ def set_field(conn, track_id: int, field: str, value: Any, source: str,
     """Guarda un dato con su origen. Devuelve False si no se escribió.
 
     Un valor manual (o verificado) solo lo puede cambiar otro valor manual.
+    Una fila completa no la cambia nadie (ni siquiera un valor manual).
     """
     if field not in EDITABLE_FIELDS:
         raise ValueError(f"Campo no editable: {field}")
     if source not in SOURCES:
         raise ValueError(f"Origen desconocido: {source}")
-    row = conn.execute(f"SELECT {field}_src AS src FROM tracks WHERE id=?", (track_id,)).fetchone()
-    if row is None:
+    row = conn.execute(f"SELECT {field}_src AS src, locked FROM tracks WHERE id=?", (track_id,)).fetchone()
+    if row is None or row["locked"]:
         return False
     if source not in MANUAL_SOURCES and (row["src"] in MANUAL_SOURCES or is_verified(conn, track_id, field)):
         return False
@@ -106,7 +164,9 @@ def set_field(conn, track_id: int, field: str, value: Any, source: str,
     return True
 
 
-def set_verified(conn, track_id: int, field: str, verified: bool = True) -> None:
+def set_verified(conn, track_id: int, field: str, verified: bool = True) -> bool:
+    if is_locked(conn, track_id):
+        return False
     if verified:
         conn.execute("INSERT OR IGNORE INTO verified(track_id, field) VALUES(?, ?)", (track_id, field))
         conn.execute(f"UPDATE tracks SET {field}_src='manual' WHERE id=? AND {field} IS NOT NULL",
@@ -114,6 +174,7 @@ def set_verified(conn, track_id: int, field: str, verified: bool = True) -> None
     else:
         conn.execute("DELETE FROM verified WHERE track_id=? AND field=?", (track_id, field))
     conn.commit()
+    return True
 
 
 def verified_fields(conn, track_id: int) -> set[str]:
@@ -122,8 +183,8 @@ def verified_fields(conn, track_id: int) -> set[str]:
 
 def set_year_status(conn, track_id: int, status: str, commit: bool = True) -> None:
     """Cambia el estado del año salvo que el año sea manual."""
-    conn.execute("UPDATE tracks SET year_status=? WHERE id=? AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')",
-                 (status, track_id))
+    conn.execute("UPDATE tracks SET year_status=? WHERE id=? AND locked=0 "
+                 "AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')", (status, track_id))
     if commit:
         conn.commit()
 
@@ -134,9 +195,17 @@ def set_listened(conn, track_ids: Iterable[int], value: bool) -> None:
     conn.commit()
 
 
-def set_comment(conn, track_id: int, text: str) -> None:
-    conn.execute("UPDATE tracks SET comment=?, updated_at=? WHERE id=?", (text or "", time.time(), track_id))
+def set_comment(conn, track_id: int, text: str) -> bool:
+    cur = conn.execute("UPDATE tracks SET comment=?, updated_at=? WHERE id=? AND locked=0",
+                       (text or "", time.time(), track_id))
     conn.commit()
+    return cur.rowcount > 0
+
+
+def set_search_text(conn, track_id: int, text: str | None) -> bool:
+    cur = conn.execute("UPDATE tracks SET search_text=? WHERE id=? AND locked=0", (text, track_id))
+    conn.commit()
+    return cur.rowcount > 0
 
 
 # --- Temas ---------------------------------------------------------------------
@@ -209,6 +278,8 @@ def merge_into(conn, keep_id: int, drop_id: int) -> None:
 # --- Análisis e identificación ------------------------------------------------------
 
 def save_analysis(conn, track_id: int, res: dict, commit: bool = True) -> None:
+    if is_locked(conn, track_id):        # una fila completa no se reanaliza
+        return
     conn.execute(
         """INSERT INTO analysis(track_id, bpm_raw, bpm_confidence, musical_key, key_confidence,
                vocal_features, vocal_prob, embedding, fingerprint, fp_duration, seconds, analyzed_at,
@@ -266,6 +337,8 @@ def get_analysis(conn, track_id: int) -> sqlite3.Row | None:
 
 def save_ident(conn, track_id: int, year: int | None, method: str, confidence: str,
                detail: str = "", commit: bool = True) -> None:
+    if is_locked(conn, track_id):
+        return
     conn.execute(
         """INSERT INTO ident(track_id, year, method, confidence, detail, done_at) VALUES(?,?,?,?,?,?)
            ON CONFLICT(track_id) DO UPDATE SET year=excluded.year, method=excluded.method,
@@ -277,6 +350,8 @@ def save_ident(conn, track_id: int, year: int | None, method: str, confidence: s
 
 
 def replace_candidates(conn, track_id: int, cands: list[dict], commit: bool = True) -> None:
+    if is_locked(conn, track_id):
+        return
     conn.execute("DELETE FROM year_candidates WHERE track_id=? AND source != 'filename'", (track_id,))
     conn.executemany(
         """INSERT INTO year_candidates(track_id, year, source, artist, title, release, score, ext_id, url, styles)
@@ -364,12 +439,12 @@ def mark_retry(conn, track_id: int, error: str) -> None:
                     year_status=CASE WHEN year_status IN ('pending','unidentified','retry')
                                       AND COALESCE(year_src,'') NOT IN ('manual','discogs_manual')
                                      THEN 'retry' ELSE year_status END
-                    WHERE id=?""", (error[:300], track_id))
+                    WHERE id=? AND locked=0""", (error[:300], track_id))
     conn.commit()
 
 
 def retry_ids(conn, folder: str | None = None) -> list[int]:
-    sql = "SELECT id FROM tracks WHERE year_status='retry' AND status='ok'"
+    sql = "SELECT id FROM tracks WHERE year_status='retry' AND status='ok' AND locked=0"
     params: list = []
     if folder:
         sql += " AND (folder=? OR folder LIKE ?)"

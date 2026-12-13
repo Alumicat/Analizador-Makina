@@ -2,8 +2,11 @@
 
 Archivo .zip con:
 - diagnostico.json: versión, modelo, umbrales y, por tema, un identificador
-  anónimo (hash), el tipo verificado/manual del usuario, la predicción y la
-  probabilidad, y por segmento su posición relativa y sus características de voz.
+  anónimo (hash), el tipo y el género del usuario (los de su sección de
+  calibración o, fuera de las referencias, los confirmados), la sección, el BPM
+  del análisis, la predicción de tipo y su probabilidad, el género que sugeriría
+  el audio (si hay modelo activo), y por segmento su posición relativa y sus
+  características de voz.
 - embeddings.npy: los embeddings YAMNet de cada segmento (float16), en el orden
   de diagnostico.json ("seg_index").
 
@@ -22,25 +25,33 @@ import zipfile
 
 import numpy as np
 
-from . import __version__, db, library, vocal
+from . import __version__, calibration, db, genre_model, library, vocal
 
 
 def export(conn, cfg, path: str, include_unlabeled: bool = False) -> dict:
     clf = library.load_classifier()
+    gmodel = genre_model.load_active()
     salt = os.urandom(16).hex()
     tracks, embs = [], []
     rows = conn.execute("""SELECT t.id, t.identity, t.vtype, t.vtype_src, t.is_reference, t.duration, t.vocal_prob,
-                                  a.vocal_features, a.embedding, a.seg_embeddings, a.seg_features, a.seg_positions,
+                                  t.genre, t.genre_src, t.ref_genre, t.ref_type, a.bpm_raw, a.vocal_features, a.embedding, a.seg_embeddings, a.seg_features, a.seg_positions,
                                   a.analysis_version
                            FROM tracks t JOIN analysis a ON a.track_id=t.id
                            WHERE t.status='ok' AND a.embedding IS NOT NULL""").fetchall()
     for r in rows:
         ver = db.verified_fields(conn, r["id"])
-        label = r["vtype"] if (("vtype" in ver or r["vtype_src"] in db.MANUAL_SOURCES)
-                               and r["vtype"] in ("melodia", "vocal")) else None
+        if r["is_reference"]:
+            label = r["ref_type"] if r["ref_type"] in calibration.TYPES else None
+            glabel = r["ref_genre"] if label else None
+        else:
+            label = r["vtype"] if (("vtype" in ver or r["vtype_src"] in db.MANUAL_SOURCES)
+                                   and r["vtype"] in ("melodia", "vocal")) else None
+            glabel = r["genre"] if ("genre" in ver or r["genre_src"] in db.MANUAL_SOURCES) else None
         if label is None and not include_unlabeled:
             continue
         inp = library.track_inputs_from_row(r)
+        bpm = library.analysis_bpm(r["bpm_raw"], cfg)
+        gpred = gmodel.predict(genre_model.inputs_with_bpm(inp, bpm)) if gmodel is not None else None
         prob = vocal.predict_track(clf, inp) if clf is not None else None
         segs = db.segs_from_blob(r["seg_embeddings"])
         if segs is None:        # análisis antiguo: un único "segmento" con la media
@@ -64,7 +75,11 @@ def export(conn, cfg, path: str, include_unlabeled: bool = False) -> dict:
         tracks.append({
             "id": hashlib.sha256((salt + r["identity"]).encode()).hexdigest()[:16],
             "tipo_usuario": label,
+            "genero_usuario": glabel,
+            "seccion": calibration.section_name(r["ref_genre"], r["ref_type"]) if r["is_reference"] else None,
             "referencia": bool(r["is_reference"]),
+            "bpm": bpm,
+            "genero_prediccion": gpred[0] if gpred else None,
             "prediccion": vocal.decide(prob, cfg.vocal_threshold, cfg.doubt_low, cfg.doubt_high),
             "probabilidad": prob,
             "version_analisis": r["analysis_version"],
@@ -72,11 +87,13 @@ def export(conn, cfg, path: str, include_unlabeled: bool = False) -> dict:
             "segmentos": seg_list,
         })
     meta = {
-        "formato": 1,
+        "formato": 2,
         "app": __version__,
         "fecha": time.strftime("%Y-%m-%d"),
         "modelo": None if clf is None else {"descripcion": clf.description, "agregacion": clf.aggregation,
                                             "entrenado_con": clf.trained_on},
+        "modelo_genero": None if gmodel is None else {"descripcion": gmodel.description, "generos": gmodel.genres},
+        "generos": calibration.section_genres(cfg),
         "umbral": cfg.vocal_threshold, "dudoso": [cfg.doubt_low, cfg.doubt_high],
         "ventanas": {"posiciones": cfg.fragment_positions, "segundos": cfg.fragment_seconds},
         "caracteristicas": vocal.FEATURE_NAMES,
@@ -87,7 +104,7 @@ def export(conn, cfg, path: str, include_unlabeled: bool = False) -> dict:
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("diagnostico.json", json.dumps(meta, ensure_ascii=False))
         z.writestr("embeddings.npy", buf.getvalue())
-        z.writestr("LEEME.txt", "Datos de diagnóstico de Analizador Makina. Sin audio, rutas ni nombres de archivo.\n")
+        z.writestr("LEEME.txt", "Datos de diagnóstico de Ordena tu música (Analizador Makina). Sin audio, rutas ni nombres de archivo.\n")
     return {"temas": len(tracks), "segmentos": len(embs),
             "etiquetados": sum(1 for t in tracks if t["tipo_usuario"])}
 
