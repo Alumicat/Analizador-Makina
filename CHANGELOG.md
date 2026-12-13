@@ -3,6 +3,16 @@
 Formato: una sección por versión (`## [X.Y.Z] - fecha`). Las notas de cada Release
 de GitHub salen de aquí.
 
+## [0.2.5] - 2026-12-13
+
+### Correcciones
+- **«database is locked»**: mientras la identificación esperaba a MusicBrainz (reintentos cuando el servicio
+  está ocupado), la base de datos quedaba bloqueada para todo lo demás. El análisis se paraba con
+  «Error en el análisis» y marcar un tema como escuchado fallaba. Ahora la identificación guarda antes de
+  esperar a la red y no bloquea nada.
+
+Ni la base de datos ni la configuración cambian.
+
 ## [0.2.4] - 2026-12-13
 
 ### Guía para amigos

@@ -173,6 +173,9 @@ class Identifier:
             for artist, title in self.text_queries(t):
                 self.conn.execute("UPDATE tracks SET last_search=? WHERE id=?",
                                   (search_text(artist, title), track_id))
+                # confirmar antes de ir a la red: una transacción abierta bloquea la BD
+                # para el análisis y la interfaz mientras duran los reintentos
+                self.conn.commit()
                 n_before = len(candidates)
                 mb_high, dc = self._text_search(artist, title, duration, candidates)
                 high += mb_high

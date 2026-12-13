@@ -1,7 +1,7 @@
 # Estado del trabajo (para retomar desde otra sesión)
 
 Última actualización: 13-12-2026. Rama de trabajo: `claude/dreamy-wright-6y06vk` (no hay PR ni
-fusión con `main`: no se ha pedido). Versión en el código: **0.2.4** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
+fusión con `main`: no se ha pedido). Versión en el código: **0.2.5** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
 
 ## Repositorio
 
@@ -69,7 +69,12 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 - La sesión no puede crear etiquetas (el proxy lo impide): cada versión la etiqueta el usuario desde la
   web (Releases → Draft a new release → etiqueta nueva sobre la rama → Publish).
 
-## 0.2.4 (en el código; pendiente de etiqueta)
+## 0.2.5 (en el código; pendiente de etiqueta)
+- La identificación confirmaba tarde un `UPDATE tracks SET last_search`: la transacción quedaba abierta
+  durante los reintentos a MusicBrainz (más de 30 s) y el análisis y la interfaz fallaban con
+  «database is locked». Ahora se confirma antes de ir a la red (`tests/test_v025.py`).
+
+## 0.2.4
 
 Icono propio (B12) en `src/analizador_makina/assets/icon.png` (1024 px, esquinas transparentes; `tests/test_icono.py`). Guía: `docs/Guia para amigos - LEEME.txt` (UTF-8 con BOM, CRLF; `.gitattributes`
 lo protege) se copia al zip desde `scripts/build_exe.ps1`. `tests/test_guia.py` comprueba que
