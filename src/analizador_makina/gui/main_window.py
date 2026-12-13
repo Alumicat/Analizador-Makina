@@ -7,7 +7,7 @@ import os
 
 from PySide6.QtCore import QByteArray, QModelIndex, Qt, QTimer
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDockWidget, QFileDialog,
+from PySide6.QtWidgets import (QListWidgetItem, QToolButton, QAbstractItemView, QCheckBox, QComboBox, QDockWidget, QFileDialog,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSpinBox,
                                QTabWidget, QTableView, QVBoxLayout, QWidget)
@@ -25,6 +25,10 @@ from .table_model import COL, COLUMNS, ID_ROLE, LOCKED_MSG, Filters, TrackFilter
 from .workers import AnalysisWorker, IdentifyWorker, ScanWorker
 
 log = logging.getLogger("analizador.gui")
+
+
+# Primera fila de la lista de carpetas: quita el filtro de carpeta (no es una ruta)
+ALL_FOLDERS = "Todas las carpetas"
 
 
 class MainWindow(QMainWindow):
@@ -198,7 +202,7 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(w)
         self.folder_list = QListWidget()
         self.folder_list.setToolTip("Carpetas de música. Quitar una carpeta no borra sus datos ni toca sus archivos.")
-        self.folder_list.itemDoubleClicked.connect(lambda it: self._filter_folder(it.text()))
+        self.folder_list.itemDoubleClicked.connect(self._folder_double_clicked)
         lay.addWidget(QLabel("<b>Carpetas</b>"))
         lay.addWidget(self.folder_list, 1)
         grid = QGridLayout()
@@ -211,8 +215,7 @@ class MainWindow(QMainWindow):
         b_all = QPushButton("Analizar todo")
         b_all.clicked.connect(lambda: self.start_scan_and_analysis(None))
         b_show = QPushButton("Ver solo esta carpeta")
-        b_show.clicked.connect(lambda: self.folder_list.currentItem() and
-                               self._filter_folder(self.folder_list.currentItem().text()))
+        b_show.clicked.connect(self._show_selected_folder)
         grid.addWidget(b_add, 0, 0)
         grid.addWidget(b_rm, 0, 1)
         grid.addWidget(b_one, 1, 0)
@@ -302,7 +305,10 @@ class MainWindow(QMainWindow):
         self.f_ref = QCheckBox("Solo referencias")
         self.f_locked = QComboBox()
         self.f_locked.addItems(["Completo: todos", "Completo: sí", "Completo: no"])
-        self.lbl_folder_filter = QLabel("")
+        self.btn_folder_filter = QToolButton()
+        self.btn_folder_filter.setAutoRaise(True)
+        self.btn_folder_filter.clicked.connect(self.clear_folder_filter)
+        self.btn_folder_filter.hide()
         b_clear = QPushButton("Limpiar filtros")
         b_clear.clicked.connect(self.clear_filters)
         g.addWidget(self.f_text, 0, 0, 1, 3)
@@ -328,7 +334,7 @@ class MainWindow(QMainWindow):
         g.addWidget(self.f_missing, 1, 5)
         g.addWidget(self.f_ref, 1, 6)
         g.addWidget(self.f_genre, 0, 7)
-        g.addWidget(self.lbl_folder_filter, 0, 8)
+        g.addWidget(self.btn_folder_filter, 0, 8)
         g.addWidget(b_clear, 1, 7)
         g.addWidget(self.f_locked, 1, 8)
         self._folder_filter: str | None = None
@@ -407,14 +413,32 @@ class MainWindow(QMainWindow):
             w.blockSignals(False)
         self.f_ctext.setEnabled(False)
         self._folder_filter = None
-        self.lbl_folder_filter.setText("")
+        self.btn_folder_filter.hide()
         self.apply_filters()
 
     def _filter_folder(self, folder: str):
         self._folder_filter = folder
-        self.lbl_folder_filter.setText(f"📁 {os.path.basename(folder) or folder}")
-        self.lbl_folder_filter.setToolTip(folder)
+        self.btn_folder_filter.setText(f"📁 {os.path.basename(folder) or folder}  ✕")
+        self.btn_folder_filter.setToolTip(f"Viendo solo {folder}\nPulsa para volver a ver todas las carpetas.")
+        self.btn_folder_filter.show()
         self.apply_filters()
+
+    def clear_folder_filter(self):
+        """Quita solo el filtro de carpeta; los demás filtros se quedan."""
+        self._folder_filter = None
+        self.btn_folder_filter.hide()
+        self.apply_filters()
+
+    def _folder_double_clicked(self, item):
+        if item.text() == ALL_FOLDERS and self.folder_list.row(item) == 0:
+            self.clear_folder_filter()
+        else:
+            self._filter_folder(item.text())
+
+    def _show_selected_folder(self):
+        it = self.folder_list.currentItem()
+        if it is not None:
+            self._folder_double_clicked(it)
 
     def _update_counts(self):
         total = self.model.rowCount()
@@ -707,8 +731,21 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ carpetas
     def _reload_folders(self):
         self.folder_list.clear()
+        all_item = QListWidgetItem(ALL_FOLDERS)
+        f = all_item.font()
+        f.setBold(True)
+        all_item.setFont(f)
+        all_item.setToolTip("Doble clic para ver los temas de todas las carpetas")
+        self.folder_list.addItem(all_item)
         for f in db.list_folders(self.conn):
             self.folder_list.addItem(f)
+
+    def _selected_folder(self) -> str | None:
+        """Carpeta seleccionada en la lista; None si no hay ninguna o es «Todas las carpetas»."""
+        it = self.folder_list.currentItem()
+        if it is None or self.folder_list.row(it) == 0:
+            return None
+        return it.text()
 
     def add_folder(self):
         path = QFileDialog.getExistingDirectory(self, "Elegir carpeta de música")
@@ -723,22 +760,26 @@ class MainWindow(QMainWindow):
             self.start_scan_and_analysis(os.path.normpath(path))
 
     def remove_folder(self):
-        it = self.folder_list.currentItem()
-        if not it:
+        folder = self._selected_folder()
+        if not folder:
+            QMessageBox.information(self, APP_NAME, "Selecciona primero una carpeta de la lista.")
             return
-        if QMessageBox.question(self, APP_NAME, f"¿Quitar de la lista la carpeta?\n{it.text()}\n\n"
+        if QMessageBox.question(self, APP_NAME, f"¿Quitar de la lista la carpeta?\n{folder}\n\n"
                                 "No se borran sus datos (escuchadas, comentarios, años) ni se toca ningún archivo.") \
                 != QMessageBox.Yes:
             return
-        db.remove_folder(self.conn, it.text())
+        db.remove_folder(self.conn, folder)
+        if self._folder_filter == folder:
+            self.clear_folder_filter()
         self._reload_folders()
 
     def analyze_selected_folder(self):
-        it = self.folder_list.currentItem()
-        if not it:
-            QMessageBox.information(self, APP_NAME, "Selecciona primero una carpeta de la lista.")
+        folder = self._selected_folder()
+        if not folder:
+            QMessageBox.information(self, APP_NAME, "Selecciona primero una carpeta de la lista "
+                                    "(o usa «Analizar todo»).")
             return
-        self.start_scan_and_analysis(it.text())
+        self.start_scan_and_analysis(folder)
 
     # ------------------------------------------------------------------ tareas
     def _busy(self) -> bool:
