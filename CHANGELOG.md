@@ -3,6 +3,23 @@
 Formato: una sección por versión (`## [X.Y.Z] - fecha`). Las notas de cada Release
 de GitHub salen de aquí.
 
+## [0.2.3] - 2026-12-13
+
+### Correcciones
+- **Escaneo con varias carpetas**: desde la 0.2.0, «Analizar todo» se paraba tras la primera carpeta
+  (error `KeyError: 'retry'` en el registro) y las demás no se escaneaban. Ahora se escanean todas. Al
+  terminar, el aviso dice también cuántos temas pendientes de reintento vuelven a buscarse.
+- **Volver a ver todas las carpetas**: la lista de carpetas empieza por **Todas las carpetas** (doble clic
+  para ver todo) y, mientras ves una sola, el botón 📁 *carpeta* ✕ de la barra de filtros quita ese filtro
+  sin borrar los demás. «Quitar carpeta» y «Analizar esta carpeta» no actúan sobre «Todas las carpetas».
+- **MusicBrainz (y AcoustID y Discogs) cuando responden «ocupado» (HTTP 503/429)**: los reintentos se
+  espacian 2, 4, 8 y 16 s (el `Retry-After` del servidor es el mínimo) y, si un tema agota los intentos,
+  el servicio descansa 60 s antes de la siguiente petición. Ese tema queda «Pendiente de reintento»
+  y se vuelve a buscar en el siguiente escaneo, como antes.
+- La Release de GitHub se titula «Ordena tu música X.Y.Z».
+
+Sin cambios en la base de datos ni en la configuración: no hay migración.
+
 ## [0.2.2] - 2026-12-13
 
 ### Nombre

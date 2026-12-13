@@ -303,7 +303,8 @@ def test_lock_flow_in_main_window(qapp, monkeypatch):
     cfg.online_enabled = False
     w = main_window.MainWindow(cfg)
     w._startup = lambda: None
-    assert w.windowTitle().startswith("Ordena tu música 0.2.2")
+    from analizador_makina import __version__
+    assert w.windowTitle().startswith(f"Ordena tu música {__version__}")
     asked = []
     answer = {"v": main_window.QMessageBox.No}
 

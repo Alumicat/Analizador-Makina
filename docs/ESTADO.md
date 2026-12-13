@@ -1,7 +1,7 @@
 # Estado del trabajo (para retomar desde otra sesión)
 
 Última actualización: 13-12-2026. Rama de trabajo: `claude/dreamy-wright-6y06vk` (no hay PR ni
-fusión con `main`: no se ha pedido). Versión en el código: **0.2.2** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
+fusión con `main`: no se ha pedido). Versión en el código: **0.2.3** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
 
 ## Repositorio
 
@@ -69,7 +69,14 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 - La sesión no puede crear etiquetas (el proxy lo impide): cada versión la etiqueta el usuario desde la
   web (Releases → Draft a new release → etiqueta nueva sobre la rama → Publish).
 
-## 0.2.2 (en el código; pendiente de etiqueta)
+## 0.2.3 (en el código; pendiente de etiqueta)
+
+Correcciones tras probar la 0.2.2 en Windows: escaneo de varias carpetas (KeyError 'retry'),
+«Todas las carpetas» y ✕ en el filtro de carpeta, reintentos espaciados y pausa de 60 s ante
+HTTP 503/429. Los géneros no cambian: cada usuario crea los suyos en Ajustes (decisión del usuario).
+Diseño y plan: `docs/superpowers/specs/2026-12-13-v023-design.md`, `docs/superpowers/plans/2026-12-13-v023.md`.
+
+## 0.2.2 (publicada como v0.2.2)
 
 - C1 icono de reproducir vectorial (`gui/icons.py`, `PlayDelegate`), pausa en la fila que suena.
 - C2 calibración como pestaña (`gui/calibration_view.py`) con secciones género × tipo
