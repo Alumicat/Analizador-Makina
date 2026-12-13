@@ -25,7 +25,7 @@ jobs:
         env:
           RUN_ONLINE: "1"
           ACOUSTID_API_KEY: ${{ secrets.ACOUSTID_API_KEY }}
-        run: python -m pytest -v -m online tests/test_online.py
+        run: python -m pytest -v -s -m online tests/test_online.py
 
   windows:
     runs-on: windows-latest

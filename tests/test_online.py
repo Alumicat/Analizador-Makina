@@ -23,7 +23,12 @@ def test_acoustid_key_valid(client):
     key = os.environ.get("ACOUSTID_API_KEY")
     if not key:
         pytest.skip("Falta el secreto ACOUSTID_API_KEY")
-    assert acoustid.check_key(client, key)
+    clean = key.strip()
+    if clean != key:
+        print("Aviso: el secreto ACOUSTID_API_KEY tiene espacios o saltos de línea al principio o al final "
+              "(la app los quita).")
+    assert clean and clean.isascii() and " " not in clean, "El secreto tiene espacios en medio o caracteres raros"
+    assert acoustid.check_key(client, clean), "AcoustID rechaza la clave: revisa el valor del secreto"
 
 
 def test_acoustid_bad_key_rejected(client):

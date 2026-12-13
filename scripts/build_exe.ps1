@@ -87,7 +87,7 @@ if (-not $SkipDownload) { Get-Tools } else { Test-Licenses }
 if ($OnlyTools) { exit 0 }
 
 # Clave de AcoustID: solo desde el entorno (secreto de GitHub)
-$key = $env:ACOUSTID_API_KEY
+$key = "$env:ACOUSTID_API_KEY".Trim()   # sin espacios ni saltos de línea pegados al crear el secreto
 if (-not $key) { Write-Warning "ACOUSTID_API_KEY no definida: el paquete no llevará clave de AcoustID incluida."; $key = "" }
 $buildInfo = "src\analizador_makina\_build_info.py"
 "# Generado por build_exe.ps1. NO subir a git.`nACOUSTID_API_KEY = `"$key`"`n" | Set-Content -Encoding UTF8 $buildInfo

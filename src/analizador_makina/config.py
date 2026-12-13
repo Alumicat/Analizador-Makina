@@ -29,9 +29,9 @@ def builtin_acoustid_key() -> str:
     try:
         from . import _build_info  # generado por la compilación, no está en git
 
-        return getattr(_build_info, "ACOUSTID_API_KEY", "") or ""
+        return (getattr(_build_info, "ACOUSTID_API_KEY", "") or "").strip()
     except ImportError:
-        return os.environ.get("ACOUSTID_API_KEY", "")
+        return os.environ.get("ACOUSTID_API_KEY", "").strip()
 
 
 @dataclass
