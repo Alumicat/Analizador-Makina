@@ -119,6 +119,8 @@ Panel de detalle (a la derecha), además de los datos con su origen y las candid
 - Género: elegir y Guardar, o Confirmar el sugerido.
 - Texto de búsqueda: lo que se busca online (artista - título, ya sin número de pista). Si
   el nombre del archivo engaña, corrígelo y pulsa «Buscar de nuevo».
+- Buscar en la web: los botones Bandcamp, Discogs y YouTube abren tu navegador con ese
+  texto ya buscado. La app no lee esas páginas: si encuentras el dato, escríbelo a mano.
 - Enlace de Discogs: pega el enlace de la ficha correcta (/release/… o /master/…, con o
   sin texto detrás del número) y pulsa «Usar». Si el disco tiene varias pistas, propone la
   que más se parece al título y te deja elegir; aplica año, artista, título y sello como

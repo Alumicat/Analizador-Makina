@@ -2,7 +2,10 @@
 enlace de Discogs, candidatas de año y comentario."""
 from __future__ import annotations
 
-from PySide6.QtCore import QThread, Qt, Signal
+from urllib.parse import quote_plus
+
+from PySide6.QtCore import QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget,
@@ -15,6 +18,16 @@ from .table_model import TYPE_LABELS, fmt_duration, year_origin
 
 SOURCE_NAMES = {"acoustid": "AcoustID", "musicbrainz": "MusicBrainz", "discogs": "Discogs",
                 "filename": "Nombre de archivo"}
+
+# Búsquedas que se abren en el navegador del usuario: la app no consulta estas webs.
+WEB_SEARCHES = (("bandcamp", "Bandcamp", "https://bandcamp.com/search?q={q}"),
+                ("discogs", "Discogs", "https://www.discogs.com/search/?q={q}&type=all"),
+                ("youtube", "YouTube", "https://www.youtube.com/results?search_query={q}"))
+
+
+def web_search_url(site: str, text: str) -> str:
+    tpl = next(t for k, _, t in WEB_SEARCHES if k == site)
+    return tpl.format(q=quote_plus(text.strip()))
 
 
 class DiscogsLinkWorker(QThread):
@@ -152,6 +165,17 @@ class DetailPanel(QWidget):
         srow.addWidget(self.ed_search, 1)
         srow.addWidget(self.btn_search)
         lay.addLayout(srow)
+        lay.addWidget(QLabel("Buscar en la web (se abre en tu navegador):"))
+        wrow = QHBoxLayout()
+        self.web_buttons = []
+        for key, label, _ in WEB_SEARCHES:
+            b = QPushButton(label)
+            b.setToolTip(f"Abre {label} en tu navegador con el texto de búsqueda. "
+                         "Si encuentras el dato, escríbelo a mano.")
+            b.clicked.connect(lambda _=False, k=key: self._open_web_search(k))
+            wrow.addWidget(b)
+            self.web_buttons.append(b)
+        lay.addLayout(wrow)
         self.lbl_search = QLabel("")
         self.lbl_search.setWordWrap(True)
         self.lbl_search.setStyleSheet("color:#777")
@@ -373,6 +397,16 @@ class DetailPanel(QWidget):
         self._emit_changed()
 
     # ------------------------------------------------------------------ búsqueda
+    def _open_web_search(self, site: str):
+        if not self.track_id:
+            return
+        text = self.ed_search.text().strip()
+        if not text:
+            t = db.get_track(self.conn, self.track_id)
+            text = search_text(t["artist"], t["title"]) if t else ""
+        if text:
+            QDesktopServices.openUrl(QUrl(web_search_url(site, text)))
+
     def _search_again(self):
         if self.track_id is None:
             return

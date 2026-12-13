@@ -78,6 +78,10 @@ Al sacarla: subir `__version__`, pasar esto a `CHANGELOG.md` y lista de pruebas 
   recuperación desde él, el dañado se aparta como `config.json.dañado-<fecha>` y reintento de
   `os.replace` si Windows bloquea el archivo (`tests/test_config_seguro.py`). Causa sin confirmar:
   pendiente de que el usuario pruebe sin actualizar y mire `%APPDATA%\AnalizadorMakina`.
+- Panel de detalle: botones «Bandcamp», «Discogs» y «YouTube» bajo «Buscar en la web (se abre en tu
+  navegador)». Abren la búsqueda con el texto de búsqueda (o artista - título) en el navegador; la app
+  no consulta esas webs (no cambia la regla de servicios). Activos también en filas «Completo».
+  Guía actualizada (`tests/test_buscar_web.py`).
 
 ## 0.2.5 (publicada)
 - La identificación confirmaba tarde un `UPDATE tracks SET last_search`: la transacción quedaba abierta
