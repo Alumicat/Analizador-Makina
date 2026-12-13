@@ -63,8 +63,11 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 
 1. **CI verde en este repositorio.** La primera ejecución puede fallar si falta `ACOUSTID_API_KEY`
    (esperado). Relanzarla cuando el usuario confirme que ha creado el secreto.
-2. **Publicar 0.2.0**: etiqueta `v0.2.0` sobre la rama de trabajo → `release.yml` → comprobar la Release
-   (.zip + .sha256 + notas). Solo con el repositorio verificado y la CI en verde.
+2. **Publicar 0.2.0**: la sesión no puede crear etiquetas (el proxy lo impide y no debe sortearse con la
+   CI). La etiqueta `v0.2.0` la crea el usuario (Releases → Draft a new release → etiqueta nueva sobre
+   la rama de trabajo → Publish); `release.yml` pasa pruebas y completa la Release con .zip, .sha256 y
+   notas. Comprobar la Release. CI en verde con el secreto correcto desde la ejecución 49105667592
+   (el primer valor del secreto era la clave de usuario de AcoustID, no la de aplicación).
 3. **Publicar 0.2.1** con un cambio trivial visible (previsto: el texto «Ningún tema» de la barra de
    reproducción) y su sección en `CHANGELOG.md`; etiqueta `v0.2.1`.
 4. **Parte C — informe final al usuario**: qué probar en Windows en este orden: instalar la 0.2.0 a

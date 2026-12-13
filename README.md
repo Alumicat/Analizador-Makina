@@ -301,7 +301,8 @@ La clave de AcoustID entra desde el secreto `ACOUSTID_API_KEY`; nunca está en e
 En un Windows con Python 3.13: `powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1`.
 
 **Publicar una versión**: sube `__version__` en `src/analizador_makina/__init__.py`, añade su sección en
-`CHANGELOG.md` y sube una etiqueta `vX.Y.Z`. `.github/workflows/release.yml` comprueba que la etiqueta
+`CHANGELOG.md` y sube una etiqueta `vX.Y.Z` (o créala desde la web de GitHub publicando una Release vacía
+con esa etiqueta nueva sobre la rama: el flujo la completa con el paquete y las notas). `.github/workflows/release.yml` comprueba que la etiqueta
 coincide con la versión, pasa las pruebas en Linux y Windows, genera el paquete, ejecuta `--selftest` y crea
 la Release con el `.zip`, su `.sha256` y las notas de `CHANGELOG.md`. El actualizador de la app solo puede
 descargarla si el repositorio es **público**.

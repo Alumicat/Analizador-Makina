@@ -2,9 +2,18 @@ name: Publicar versión
 
 # Al subir una etiqueta v* (p. ej. v0.2.0): pruebas en Linux y Windows, paquete,
 # autocomprobación del .exe y Release con el .zip, su SHA-256 y las notas en español.
+# La etiqueta puede crearse también desde la web de GitHub al publicar una Release vacía
+# (Releases → Draft a new release → etiqueta nueva vX.Y.Z): este flujo la completa.
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]     # por si la etiqueta se crea desde la web al publicar la Release
+
+# si llegan los dos eventos para la misma versión, solo sigue uno
+concurrency:
+  group: publicar-${{ github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -83,5 +92,12 @@ jobs:
         run: |
           VER="${GITHUB_REF_NAME#v}"
           python3 scripts/release_notes.py "$VER" > notas.md
-          gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 \
-            --title "Analizador Makina $VER" --notes-file notas.md --verify-tag
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # la Release ya existe (creada a mano en GitHub junto con la etiqueta): se completa
+            gh release upload "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "Analizador Makina $VER" --notes-file notas.md \
+              --draft=false --prerelease=false --latest
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.zip dist/*.sha256 \
+              --title "Analizador Makina $VER" --notes-file notas.md --verify-tag
+          fi
