@@ -2,6 +2,7 @@
 numpy==2.5.5
 scipy==1.18.1
 tinytag==2.3.2
+mutagen==1.48.1
 onnxruntime==1.32.0
 PySide6-Essentials==6.12.1
 PySide6-Addons==6.12.1
