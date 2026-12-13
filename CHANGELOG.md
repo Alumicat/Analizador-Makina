@@ -3,6 +3,12 @@
 Formato: una sección por versión (`## [X.Y.Z] - fecha`). Las notas de cada Release
 de GitHub salen de aquí.
 
+## [0.2.1] - 2026-12-13
+
+- Versión de prueba del actualizador: la barra de reproducción, sin ningún tema sonando, dice ahora
+  «Ningún tema sonando · pulsa ▷ en una fila para escucharla» en vez de «Ningún tema».
+- Sin cambios en la base de datos ni en tus datos.
+
 ## [0.2.0] - 2026-12-13
 
 ### Actualizaciones

@@ -196,6 +196,9 @@ def test_dialogs_smoke(qapp, monkeypatch):
     p.btn_goto.setEnabled(True)
     p.btn_goto.click()
     assert got == [7] and p.minimumHeight() >= 72
+    from analizador_makina.gui.player import IDLE_TEXT
+    p.stop_track()
+    assert p.lbl_name.text() == IDLE_TEXT and p.track_id is None and not p.btn_goto.isEnabled()
 
 
 def test_detail_discogs_link_multi_track(qapp, monkeypatch):

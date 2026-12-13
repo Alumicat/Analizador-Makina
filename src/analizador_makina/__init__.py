@@ -1,6 +1,6 @@
 """Analizador Makina: analiza una biblioteca musical sin tocar nunca los archivos."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 APP_NAME = "Analizador Makina"
 APP_DIR_NAME = "AnalizadorMakina"
 REPO_URL = "https://github.com/Alumicat/Analizador-Makina"

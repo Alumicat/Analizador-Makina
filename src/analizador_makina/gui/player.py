@@ -37,6 +37,7 @@ def _fmt(ms: int) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
+IDLE_TEXT = "Ningún tema sonando · pulsa ▷ en una fila para escucharla"
 ACCENT = "#ffb000"
 PLAYER_STYLE = f"""
 #PlayerBar {{ background: #16181d; border-top: 3px solid {ACCENT}; }}
@@ -102,7 +103,7 @@ class PlayerBar(QWidget):
         self.lbl_time.setObjectName("time")
         self.lbl_time.setMinimumWidth(130)
         self.lbl_time.setAlignment(Qt.AlignCenter)
-        self.lbl_name = QLabel("Ningún tema")
+        self.lbl_name = QLabel(IDLE_TEXT)
         self.lbl_name.setObjectName("name")
         self.lbl_name.setMinimumWidth(200)
         self.lbl_name.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -166,7 +167,7 @@ class PlayerBar(QWidget):
         self.stop()
         self.track_id = None
         self.btn_goto.setEnabled(False)
-        self.lbl_name.setText("Ningún tema")
+        self.lbl_name.setText(IDLE_TEXT)
         self.lbl_time.setText("0:00 / 0:00")
         self.track_stopped.emit()
 
