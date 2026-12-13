@@ -44,3 +44,4 @@ def test_la_guia_usa_los_textos_reales_de_la_app():
         assert label in g, label
     assert "Analizador Makina como etiquetas" not in g
     assert "Ordena tu música" in g
+

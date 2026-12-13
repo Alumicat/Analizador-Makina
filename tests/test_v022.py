@@ -491,5 +491,5 @@ def test_icon_pipeline(qapp, tmp_path):
         assert not r.read().isNull()
     from analizador_makina import app
 
-    assert app.app_icon_path() is None or app.app_icon_path().endswith("icono.png")
+    assert app.app_icon_path() is None or app.app_icon_path().endswith("icon.png")
     assert Qt.transparent is not None

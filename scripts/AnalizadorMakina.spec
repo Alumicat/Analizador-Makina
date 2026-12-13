@@ -5,8 +5,8 @@ import os
 
 ROOT = os.path.abspath(os.getcwd())
 SRC = os.path.join(ROOT, "src")
-# B12: icono del .exe (lo genera build_exe.ps1 si existe src/analizador_makina/assets/icono.png)
-ICON = os.path.join(ROOT, "build", "icono.ico")
+# B12: icono del .exe (lo genera build_exe.ps1 si existe src/analizador_makina/assets/icon.png)
+ICON = os.path.join(ROOT, "build", "icon.ico")
 
 block_cipher = None
 excludes = [

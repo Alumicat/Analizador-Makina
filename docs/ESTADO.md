@@ -71,7 +71,7 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 
 ## 0.2.4 (en el código; pendiente de etiqueta)
 
-Solo empaquetado: `docs/Guia para amigos - LEEME.txt` (UTF-8 con BOM, CRLF; `.gitattributes`
+Icono propio (B12) en `src/analizador_makina/assets/icon.png` (1024 px, esquinas transparentes; `tests/test_icono.py`). Guía: `docs/Guia para amigos - LEEME.txt` (UTF-8 con BOM, CRLF; `.gitattributes`
 lo protege) se copia al zip desde `scripts/build_exe.ps1`. `tests/test_guia.py` comprueba que
 cita los textos reales de la interfaz.
 
@@ -93,8 +93,8 @@ Diseño y plan: `docs/superpowers/specs/2026-12-13-v023-design.md`, `docs/superp
 - Migración al esquema 3: referencias con tipo confirmado → «Sin género asignado»; `--selftest` incluye
   `migraciones.sample_check`.
 - B11 nombre visible «Ordena tu música» (identificadores internos sin cambiar). B12: canalización del icono
-  lista (`src/analizador_makina/assets/icono.png` → `scripts/make_icon.py` → `.ico` en el .exe); el PNG
-  **no ha llegado** todavía.
+  lista (`src/analizador_makina/assets/icon.png` → `scripts/make_icon.py` → `.ico` en el .exe); el PNG
+  llegó con la 0.2.4.
 - Análisis de diagnóstico del usuario (44 temas, 13-12-2026): acierto equilibrado en temas apartados
   ~62 %; las clases de voz de YAMNet casi no se activan en su música. Preguntas abiertas al usuario: qué
   cuenta como «vocal», dos parejas casi idénticas con tipo opuesto, y etiquetar 100-150 temas.

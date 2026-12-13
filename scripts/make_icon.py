@@ -1,7 +1,7 @@
 """Convierte el icono PNG de la app en un .ico de Windows con varios tamaños (B12).
 
 Uso (desde la raíz del repositorio):
-    python scripts/make_icon.py src/analizador_makina/assets/icono.png build/icono.ico
+    python scripts/make_icon.py src/analizador_makina/assets/icon.png build/icon.ico
 
 Usa Qt (PySide6, ya es dependencia de la app) para redimensionar con buena calidad y
 guarda cada tamaño como PNG dentro del .ico (formato admitido desde Windows Vista).
@@ -60,6 +60,6 @@ def png_to_ico(src: str, dst: str, sizes=SIZES) -> list[int]:
 
 
 if __name__ == "__main__":
-    src = sys.argv[1] if len(sys.argv) > 1 else os.path.join("src", "analizador_makina", "assets", "icono.png")
-    dst = sys.argv[2] if len(sys.argv) > 2 else os.path.join("build", "icono.ico")
+    src = sys.argv[1] if len(sys.argv) > 1 else os.path.join("src", "analizador_makina", "assets", "icon.png")
+    dst = sys.argv[2] if len(sys.argv) > 2 else os.path.join("build", "icon.ico")
     print("Icono:", dst, "tamaños", png_to_ico(src, dst))

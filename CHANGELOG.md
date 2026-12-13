@@ -8,7 +8,11 @@ de GitHub salen de aquí.
 ### Guía para amigos
 - El zip incluye **Guia para amigos - LEEME.txt**, junto a `AnalizadorMakina.exe`: cómo descargar, abrir,
   actualizar y usar la app sin conocimientos técnicos. Se abre con el Bloc de notas.
-- La aplicación no cambia: ni la base de datos ni la configuración.
+### Icono
+- Icono propio (barras de ecualizador en degradado rosa-cian sobre fondo morado) en el `.exe`, la ventana y
+  la barra de tareas.
+
+Ni la base de datos ni la configuración cambian.
 
 ## [0.2.3] - 2026-12-13
 

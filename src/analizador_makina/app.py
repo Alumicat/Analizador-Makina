@@ -159,10 +159,10 @@ def selftest() -> dict:
 
 
 def app_icon_path() -> str | None:
-    """B12: icono propio si está en assets/icono.png (si no, el de por defecto)."""
+    """B12: icono propio si está en assets/icon.png (si no, el de por defecto)."""
     from . import platform_utils
 
-    p = platform_utils.resource_path("assets", "icono.png")
+    p = platform_utils.resource_path("assets", "icon.png")
     return p if os.path.exists(p) else None
 
 
