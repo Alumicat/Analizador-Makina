@@ -40,12 +40,19 @@ def test_token(client: Client, token: str) -> tuple[bool, str]:
     return state == "ok", msg
 
 
-def search(client: Client, token: str, artist: str | None, title: str, limit: int = 10) -> list[dict]:
-    params = {"type": "release", "track": title, "per_page": str(limit)}
-    if artist:
-        params["artist"] = artist
+def search(client: Client, token: str, artist: str | None, title: str, limit: int = 10,
+           free: bool = False) -> list[dict]:
+    """free=False: campos estrictos (artista y pista). free=True: texto libre «artista título»,
+    como en la web de Discogs; encuentra grafías distintas («DJ X (2)», «(Original Mix)»)."""
+    if free:
+        params = {"type": "release", "q": f"{artist or ''} {title}".strip(), "per_page": str(limit)}
+    else:
+        params = {"type": "release", "track": title, "per_page": str(limit)}
+        if artist:
+            params["artist"] = artist
+    key = cache_key(artist, title, limit) + (":libre" if free else "")
     res = client.request_json("GET", f"{API}/database/search", limiter=DISCOGS_LIMIT, params=params,
-                              headers=_headers(token), cache="discogs:search:" + cache_key(artist, title, limit))
+                              headers=_headers(token), cache="discogs:search:" + key)
     return res.get("results") or []
 
 

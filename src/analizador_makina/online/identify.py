@@ -268,6 +268,9 @@ class Identifier:
         token = self.discogs_token
         try:
             results = discogs.search(self.client, token, artist, title)
+            if not results:
+                # sin resultados con campos estrictos: texto libre (se comprueba igual en el tracklist)
+                results = discogs.search(self.client, token, artist, title, free=True)
         except ServiceError as e:
             if e.status in (401, 403):
                 # token revocado: se deja de usar Discogs y la app pedirá reconectar

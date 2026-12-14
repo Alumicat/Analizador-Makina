@@ -115,6 +115,14 @@ class SettingsDialog(QDialog):
         self.auto_update = QCheckBox("Buscar actualizaciones al arrancar (como mucho una vez al día)")
         self.auto_update.setChecked(bool(getattr(cfg, "check_updates", True)))
         form.addRow(self.auto_update)
+        from .detail_panel import SEARCH_ENGINES
+        self.engine = QComboBox()
+        for key, label, _ in SEARCH_ENGINES:
+            self.engine.addItem(label, key)
+        i = self.engine.findData(getattr(cfg, "web_search_engine", "google"))
+        self.engine.setCurrentIndex(max(i, 0))
+        self.engine.setToolTip("El botón «Web» del panel de detalle abre esta búsqueda en tu navegador predeterminado.")
+        form.addRow("Buscador del botón «Web»:", self.engine)
         lay.addLayout(form)
         g = QGroupBox("Discogs")
         gl = QHBoxLayout(g)
@@ -321,6 +329,7 @@ class SettingsDialog(QDialog):
         self.cfg.online_enabled = self.online.isChecked()
         self.cfg.acoustid_key = self.acoustid.text().strip()
         self.cfg.check_updates = self.auto_update.isChecked()
+        self.cfg.web_search_engine = self.engine.currentData() or "google"
         self.cfg.genres = glist
         config_mod.save(self.cfg)
         if changed:

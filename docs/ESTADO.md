@@ -82,6 +82,14 @@ Al sacarla: subir `__version__`, pasar esto a `CHANGELOG.md` y lista de pruebas 
   navegador)». Abren la búsqueda con el texto de búsqueda (o artista - título) en el navegador; la app
   no consulta esas webs (no cambia la regla de servicios). Activos también en filas «Completo».
   Guía actualizada (`tests/test_buscar_web.py`).
+- Botón «Web» (cuarto, en cuadrícula 2×2): buscador elegible en Ajustes → General
+  (`Config.web_search_engine`: google por defecto, bing, duckduckgo, brave). Siempre el navegador
+  predeterminado del usuario (`QDesktopServices`).
+- Discogs: si la búsqueda estricta (artist + track) no da nada, segunda búsqueda con texto libre
+  `q="artista título"` (`discogs.search(free=True)`). Se verifica igual en el tracklist (título,
+  artista, duración). Una petición más solo en los temas sin resultado.
+- Pendiente: ejemplos del usuario de temas que la app no encuentra y el navegador sí, para medir
+  si el texto libre los cubre.
 
 ## 0.2.5 (publicada)
 - La identificación confirmaba tarde un `UPDATE tracks SET last_search`: la transacción quedaba abierta

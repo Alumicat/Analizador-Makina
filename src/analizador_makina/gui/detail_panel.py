@@ -7,7 +7,7 @@ from urllib.parse import quote_plus
 from PySide6.QtCore import QThread, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-                               QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+                               QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -25,8 +25,15 @@ WEB_SEARCHES = (("bandcamp", "Bandcamp", "https://bandcamp.com/search?q={q}"),
                 ("youtube", "YouTube", "https://www.youtube.com/results?search_query={q}"))
 
 
+# Buscador del botón «Web» (Ajustes → General). Se abre en el navegador predeterminado del usuario.
+SEARCH_ENGINES = (("google", "Google", "https://www.google.com/search?q={q}"),
+                  ("bing", "Bing", "https://www.bing.com/search?q={q}"),
+                  ("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q={q}"),
+                  ("brave", "Brave Search", "https://search.brave.com/search?q={q}"))
+
+
 def web_search_url(site: str, text: str) -> str:
-    tpl = next(t for k, _, t in WEB_SEARCHES if k == site)
+    tpl = next(t for k, _, t in WEB_SEARCHES + SEARCH_ENGINES if k == site)
     return tpl.format(q=quote_plus(text.strip()))
 
 
@@ -166,15 +173,20 @@ class DetailPanel(QWidget):
         srow.addWidget(self.btn_search)
         lay.addLayout(srow)
         lay.addWidget(QLabel("Buscar en la web (se abre en tu navegador):"))
-        wrow = QHBoxLayout()
+        wrow = QGridLayout()
         self.web_buttons = []
         for key, label, _ in WEB_SEARCHES:
             b = QPushButton(label)
             b.setToolTip(f"Abre {label} en tu navegador con el texto de búsqueda. "
                          "Si encuentras el dato, escríbelo a mano.")
             b.clicked.connect(lambda _=False, k=key: self._open_web_search(k))
-            wrow.addWidget(b)
+            wrow.addWidget(b, len(self.web_buttons) // 2, len(self.web_buttons) % 2)
             self.web_buttons.append(b)
+        b = QPushButton("Web")
+        b.setToolTip("Busca el texto en internet con el buscador elegido en Ajustes → General.")
+        b.clicked.connect(lambda: self._open_web_search(getattr(self.cfg, "web_search_engine", None) or "google"))
+        wrow.addWidget(b, 1, 1)
+        self.web_buttons.append(b)
         lay.addLayout(wrow)
         self.lbl_search = QLabel("")
         self.lbl_search.setWordWrap(True)
@@ -405,6 +417,8 @@ class DetailPanel(QWidget):
             t = db.get_track(self.conn, self.track_id)
             text = search_text(t["artist"], t["title"]) if t else ""
         if text:
+            if site not in {k for k, _, _ in WEB_SEARCHES + SEARCH_ENGINES}:
+                site = "google"
             QDesktopServices.openUrl(QUrl(web_search_url(site, text)))
 
     def _search_again(self):

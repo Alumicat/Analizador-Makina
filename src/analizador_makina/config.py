@@ -52,6 +52,7 @@ class Config:
     doubt_high: float = DEFAULT_DOUBT_HIGH
     last_update_check: float = 0.0   # última comprobación de actualizaciones (epoch)
     skipped_version: str = ""        # versión para la que se pulsó "Más tarde"
+    web_search_engine: str = "google"   # buscador del botón «Web» del panel de detalle
     check_updates: bool = True       # comprobar al arrancar (máx. una vez cada 24 h)
     export_dir: str = ""             # última carpeta de destino de "Exportar selección"
     export_tags: bool = True         # casilla "Añadir la información ... como etiquetas"
