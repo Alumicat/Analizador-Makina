@@ -1,7 +1,7 @@
 # Estado del trabajo (para retomar desde otra sesión)
 
 Última actualización: 13-12-2026. Rama de trabajo: `claude/dreamy-wright-6y06vk` (no hay PR ni
-fusión con `main`: no se ha pedido). Versión en el código: **0.2.5** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
+fusión con `main`: no se ha pedido). Versión en el código: **0.2.6** (nombre visible «Ordena tu música») (`src/analizador_makina/__init__.py`).
 
 ## Repositorio
 
@@ -69,15 +69,16 @@ límites estrictos con reintentos, Retry-After, User-Agent, estado «pendiente d
 - La sesión no puede crear etiquetas (el proxy lo impide): cada versión la etiqueta el usuario desde la
   web (Releases → Draft a new release → etiqueta nueva sobre la rama → Publish).
 
-## Próxima versión (sin publicar; el usuario agrupa cambios)
-Al sacarla: subir `__version__`, pasar esto a `CHANGELOG.md` y lista de pruebas en Windows.
+## 0.2.6 (en el código; pendiente de etiqueta)
 - Ajustes → Géneros: el usuario informa (0.2.5, Windows) de que los géneros creados con Añadir + Guardar
   desaparecen tras actualizar con el botón. No reproducido: ni el diálogo ni el actualizador tocan la lista.
   Única vía encontrada: `config.load()` ante un config.json ilegible usaba los valores por defecto en
   silencio y la siguiente guarda los escribía encima. Blindado: `config.json.bak` en cada guarda,
   recuperación desde él, el dañado se aparta como `config.json.dañado-<fecha>` y reintento de
   `os.replace` si Windows bloquea el archivo (`tests/test_config_seguro.py`). Causa sin confirmar:
-  pendiente de que el usuario pruebe sin actualizar y mire `%APPDATA%\AnalizadorMakina`.
+  el usuario confirma (0.2.5) que sin actualizar los géneros se conservan al cerrar y abrir: el fallo
+  es propio de la actualización. Comprobar al pasar de 0.2.5 a 0.2.6; si vuelve a pasar, pedir los
+  archivos `config*` de `%APPDATA%\AnalizadorMakina` (desde 0.2.6 queda `.bak` / `.dañado`).
 - Panel de detalle: botones «Bandcamp», «Discogs» y «YouTube» bajo «Buscar en la web (se abre en tu
   navegador)». Abren la búsqueda con el texto de búsqueda (o artista - título) en el navegador; la app
   no consulta esas webs (no cambia la regla de servicios). Activos también en filas «Completo».

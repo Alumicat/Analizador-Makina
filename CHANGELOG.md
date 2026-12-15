@@ -3,6 +3,25 @@
 Formato: una sección por versión (`## [X.Y.Z] - fecha`). Las notas de cada Release
 de GitHub salen de aquí.
 
+## [0.2.6] - 2026-12-15
+
+### Identificación
+- **Discogs con texto libre**: si la búsqueda por artista y pista no da nada, se busca «artista título»
+  como en la web de Discogs. Encuentra grafías distintas («DJ X (2)», «Tema (Original Mix)»). La pista se
+  sigue comprobando en el disco (título, artista y duración).
+### Panel de detalle
+- **Buscar en la web**: botones **Bandcamp**, **Discogs**, **YouTube** y **Web** que abren tu navegador
+  predeterminado con el texto de búsqueda. La app no lee esas páginas: si encuentras el dato, escríbelo a
+  mano. Funcionan también en temas «Completo».
+- **Ajustes → General → Buscador del botón «Web»**: Google (por defecto), Bing, DuckDuckGo o Brave Search.
+### Ajustes a salvo
+- Cada vez que se guardan los ajustes queda una copia `config.json.bak`. Si `config.json` no se puede leer,
+  se recuperan de esa copia (antes se volvía a los valores de fábrica sin avisar, con lo que se perdía,
+  por ejemplo, tu lista de géneros). El archivo dañado se conserva como `config.json.dañado-<fecha>`.
+- Si Windows bloquea el archivo un momento (antivirus, indexador), se reintenta en vez de fallar.
+
+La base de datos no cambia. La configuración gana un ajuste (buscador del botón «Web»).
+
 ## [0.2.5] - 2026-12-13
 
 ### Correcciones
